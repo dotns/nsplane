@@ -227,7 +227,7 @@ pub use config::{
 pub use divert::DivertedPacket;
 pub use events::{GateEvent, GateEvents, GateEventsConfig};
 pub use filter::{GateDivert, GateFilter, GateFilterStats};
-pub use retirement::TcpFlowId;
+pub use retirement::{TcpCloseEvidence, TcpFlowId};
 pub use scoped::{EmptySelection, ScopeSelection, ScopedDecision};
 
 use addr::GateAddr;

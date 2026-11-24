@@ -663,6 +663,7 @@ fn out_of_scope_has_stable_names() {
 
 #[test]
 fn tcp_retirement_compares_the_exact_closed_inbound_flow() {
+    use super::super::TcpCloseEvidence::{InitiatorFin, Reset, ResponderFin};
     let a = open_scope6(GateMode::Enforce);
     let scope = a.id.clone();
     let mut b = a.clone();
@@ -679,20 +680,25 @@ fn tcp_retirement_compares_the_exact_closed_inbound_flow() {
         .unwrap();
     let evaluate = || gate.evaluate_inbound_in_with_tcp_flow(PEER, &syn, &selection);
     let retire = |id: &super::super::TcpFlowId| gate.retire_inbound_tcp(&scope, PEER, tuple, id);
+    let close = |id: &super::super::TcpFlowId, evidence| {
+        gate.close_inbound_tcp(&scope, PEER, tuple, id, evidence)
+    };
     let (opened, original) = evaluate();
     assert_eq!(opened.decision, granted("in"));
     let original = original.unwrap();
-    assert_eq!(
-        evaluate(),
-        (
-            scoped(valid(), Some("scope-1"), Some("in"), 1),
-            Some(original.clone())
-        )
+    let open = (
+        scoped(valid(), Some("scope-1"), Some("in"), 1),
+        Some(original.clone()),
     );
+    assert_eq!(evaluate(), open);
+    // FIN flags on the tuple are traffic; the connection reports its close.
     assert_eq!(gate.evaluate_outbound(PEER, &local_fin), valid());
+    assert_eq!(gate.evaluate_inbound(PEER, &remote_fin), valid());
+    assert_eq!(evaluate(), open);
+    assert!(close(&original, ResponderFin));
     assert!(!retire(&original));
     assert_eq!(evaluate().0.decision, denied(GateReason::ReverseNewFlow));
-    assert_eq!(gate.evaluate_inbound(PEER, &remote_fin), valid());
+    assert!(close(&original, InitiatorFin));
 
     advance(&clock, 19);
     assert_eq!(evaluate().0.decision, denied(GateReason::ReverseNewFlow));
@@ -704,25 +710,33 @@ fn tcp_retirement_compares_the_exact_closed_inbound_flow() {
         .unwrap();
     assert!(!gate.retire_inbound_tcp(&scope, OTHER_PEER, tuple, &original));
     assert!(!gate.retire_inbound_tcp(&"other".into(), OTHER_PEER, tuple, &original));
+    assert!(!gate.close_inbound_tcp(&"other".into(), OTHER_PEER, tuple, &original, Reset));
+    assert!(!close(&other, Reset));
     assert!(!retire(&other));
     let mut wrong_tuple = tuple;
     wrong_tuple.src_port += 1;
     assert!(!gate.retire_inbound_tcp(&scope, PEER, wrong_tuple, &original));
+    assert!(!gate.close_inbound_tcp(&scope, PEER, wrong_tuple, &original, Reset));
     assert!(retire(&original));
 
     let (reopened, replacement) = evaluate();
     assert_eq!(reopened.decision, granted("in"));
     let replacement = replacement.unwrap();
     assert_ne!(original, replacement);
-    assert_eq!(gate.evaluate_inbound(PEER, &remote_fin), valid());
-    assert_eq!(gate.evaluate_outbound(PEER, &local_fin), valid());
+    assert!(
+        !close(&original, Reset) && !close(&original, InitiatorFin),
+        "a stale connection cannot report close for the replacement"
+    );
     assert!(
         !retire(&original),
         "a delayed receipt cannot retire the replacement"
     );
+    assert_eq!(evaluate().1, Some(replacement.clone()));
+    assert!(close(&replacement, InitiatorFin) && close(&replacement, ResponderFin));
     assert_eq!(evaluate().0.decision, denied(GateReason::ReverseNewFlow));
     assert!(retire(&replacement));
 
+    // A flow without an identity keeps closing on packet flags.
     let reverse_syn = tcp6(LOCAL6, REMOTE6, 443, 40_000, 0x02);
     assert_eq!(gate.evaluate_outbound(PEER, &reverse_syn), granted("out"));
     assert_eq!(gate.evaluate_outbound(PEER, &local_fin), valid());
@@ -734,5 +748,86 @@ fn tcp_retirement_compares_the_exact_closed_inbound_flow() {
             scoped(denied(GateReason::ReverseNewFlow), Some("scope-1"), None, 1),
             None
         )
+    );
+}
+
+#[test]
+fn a_reported_reset_closes_without_retirement() {
+    use super::super::TcpCloseEvidence::{InitiatorFin, Reset, ResponderFin};
+    let scope = open_scope6(GateMode::Enforce);
+    let id = scope.id.clone();
+    let (gate, clock) = manual_gate(policy(vec![scope]));
+    let selection = ScopeSelection::one(id.clone());
+    let syn = tcp6(REMOTE6, LOCAL6, 40_000, 443, 0x02);
+    let tuple = nsplane_packet::IpPacket::parse(&syn)
+        .unwrap()
+        .five_tuple()
+        .unwrap();
+    let evaluate = || gate.evaluate_inbound_in_with_tcp_flow(PEER, &syn, &selection);
+    let flow = evaluate().1.unwrap();
+    assert!(gate.close_inbound_tcp(&id, PEER, tuple, &flow, Reset));
+    assert!(gate.close_inbound_tcp(&id, PEER, tuple, &flow, InitiatorFin));
+    assert!(gate.close_inbound_tcp(&id, PEER, tuple, &flow, ResponderFin));
+    assert!(!gate.retire_inbound_tcp(&id, PEER, tuple, &flow));
+    assert_eq!(evaluate().0.decision, denied(GateReason::ReverseNewFlow));
+    // The reset keeps its short tail, after which a new SYN opens a new flow.
+    advance(&clock, 31);
+    assert!(!gate.close_inbound_tcp(&id, PEER, tuple, &flow, Reset));
+    let (reopened, replacement) = evaluate();
+    assert_eq!(reopened.decision, granted("in"));
+    assert_ne!(replacement, Some(flow));
+}
+
+#[test]
+fn delayed_fin_does_not_close_replacement_tcp_flow() {
+    delayed_tcp_segment(0x11);
+}
+
+#[test]
+fn delayed_reset_does_not_close_replacement_tcp_flow() {
+    delayed_tcp_segment(0x04);
+}
+
+fn delayed_tcp_segment(flags: u8) {
+    use super::super::TcpCloseEvidence::{InitiatorFin, ResponderFin};
+    let scope = open_scope6(GateMode::Enforce);
+    let id = scope.id.clone();
+    let (gate, _) = manual_gate(policy(vec![scope]));
+    let selection = ScopeSelection::one(id.clone());
+    let old_syn = tcp6(REMOTE6, LOCAL6, 40_000, 443, 0x02);
+    let tuple = nsplane_packet::IpPacket::parse(&old_syn)
+        .unwrap()
+        .five_tuple()
+        .unwrap();
+    let evaluate = |syn: &[u8]| gate.evaluate_inbound_in_with_tcp_flow(PEER, syn, &selection);
+    let old = evaluate(&old_syn).1.unwrap();
+    let old_fin = tcp6(REMOTE6, LOCAL6, 40_000, 443, 0x11);
+    let local_fin = tcp6(LOCAL6, REMOTE6, 443, 40_000, 0x11);
+    assert_eq!(gate.evaluate_inbound(PEER, &old_fin), valid());
+    assert!(gate.close_inbound_tcp(&id, PEER, tuple, &old, InitiatorFin));
+    assert_eq!(gate.evaluate_outbound(PEER, &local_fin), valid());
+    assert!(gate.close_inbound_tcp(&id, PEER, tuple, &old, ResponderFin));
+    assert!(gate.retire_inbound_tcp(&id, PEER, tuple, &old));
+
+    let mut replacement_syn = old_syn;
+    replacement_syn[44..48].copy_from_slice(&1234_u32.to_be_bytes());
+    let (opened, replacement) = evaluate(&replacement_syn);
+    assert_eq!(opened.decision, granted("in"));
+    let replacement = replacement.unwrap();
+    assert_ne!(old, replacement);
+    let delayed = tcp6(REMOTE6, LOCAL6, 40_000, 443, flags);
+    assert_eq!(gate.evaluate_inbound(PEER, &delayed), valid());
+    assert_eq!(
+        evaluate(&replacement_syn),
+        (
+            scoped(valid(), Some("scope-1"), Some("in"), 1),
+            Some(replacement.clone()),
+        ),
+        "terminal traffic from the old connection must leave its replacement SYN retryable"
+    );
+    assert!(!gate.close_inbound_tcp(&id, PEER, tuple, &old, InitiatorFin));
+    assert!(
+        !gate.retire_inbound_tcp(&id, PEER, tuple, &replacement),
+        "the replacement stays open"
     );
 }
