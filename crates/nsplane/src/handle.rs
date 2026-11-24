@@ -828,8 +828,9 @@ impl EngineHandle {
     /// Repeats a pending first-contact initiation once on the given egress, if the latest
     /// initiation predates the monotonic confirmation time and the peer has no session.
     ///
-    /// Capture `confirmed_at` at the confirmation event using the engine's monotonic clock,
-    /// normally [`Instant::now`]. Pass the peer ID of the same installation. See
+    /// Capture `confirmed_at` at the confirmation event using
+    /// `tokio::time::Instant::now().into_std()` to match the engine clock, including when
+    /// time is paused. Pass the peer ID of the same installation. See
     /// [`nsplane_core::Core::rearm_handshake_on`] for the contact lifecycle. The tag is
     /// carried to the transport. [`HandshakeRearm::Initiated`] means the core queued the
     /// datagram. Transport admission and delivery happen separately.
@@ -871,10 +872,13 @@ impl EngineHandle {
     /// The old transport's tasks are stopped and the transport is dropped before this
     /// returns, so its socket is closed; then the new transport's tasks are spawned.
     /// Every datagram still queued for the old transport (being sent, in its transmit queue,
-    /// then waiting for room in it) goes out on the new transport, in order, ahead of later
-    /// ones; none is dropped. Fails with
-    /// [`TransportError::Unknown`] when no transport with that id is installed; `transport`
-    /// is then dropped.
+    /// then waiting for room in it) is offered to the new transport, in order, ahead of later
+    /// ones, with its buffer metadata. At send admission, bind any tag-based permit to the
+    /// datagram's peer, path and live transport or registration instance. The shared transport
+    /// ID alone cannot distinguish the old and new instances.
+    ///
+    /// Fails with [`TransportError::Unknown`] when no transport with that id is installed;
+    /// `transport` is then dropped.
     pub async fn replace_transport<T: Transport>(
         &self,
         transport: T,

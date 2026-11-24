@@ -63,12 +63,12 @@ impl Core {
                 }
                 TunnResult::WriteToNetwork(packet) => {
                     peer.expired = false;
+                    let kind = message_kind(packet);
+                    if kind == MessageKind::HandshakeInit {
+                        peer.record_initiation(self.clock.initiation_time());
+                    }
                     let len = packet.len();
                     buf.set_len(len);
-                    let kind = message_kind(buf.as_packet());
-                    if kind == MessageKind::HandshakeInit {
-                        peer.record_initiation(Some(now));
-                    }
                     let data = mem::replace(&mut buf, self.pool.get_len(BUF_SIZE));
                     transmit(
                         &mut self.outputs,
@@ -134,9 +134,9 @@ impl Core {
     /// Conditionally repeats a pending first contact on the supplied egress.
     ///
     /// `confirmed_at` and `now` use the core's monotonic clock. A contact starts with a
-    /// formatted initiation. The newest initiation's admission time must be strictly before
+    /// formatted initiation. The newest initiation's timestamp must be strictly before
     /// `confirmed_at`, the peer must lack a sending session and the contact may use this
-    /// command once. Ordinary retries and explicit initiations keep the budget and update
+    /// command once. See [`HandshakeRearm`] for decision precedence. Ordinary retries and explicit initiations keep the budget and update
     /// the time. A completed handshake, tunnel expiry, local key replacement or peer removal
     /// ends the contact. The peer's stored path is unchanged.
     pub fn rearm_handshake_on(
@@ -155,11 +155,11 @@ impl Core {
         let Some(contact) = &p.pending_contact else {
             return HandshakeRearm::NoPendingInitiation;
         };
-        if contact.rearmed {
-            return HandshakeRearm::AlreadyRearmed;
-        }
         if contact.latest >= confirmed_at {
             return HandshakeRearm::Superseded;
+        }
+        if contact.rearmed {
+            return HandshakeRearm::AlreadyRearmed;
         }
         self.start_schedule(now);
         if !self.initiate(peer, Some(egress)) {
@@ -187,9 +187,9 @@ impl Core {
             .format_handshake_initiation(&mut buf.with_headroom_mut()[HEADROOM..], true);
         match initiation {
             TunnResult::WriteToNetwork(packet) => {
+                p.record_initiation(self.clock.initiation_time());
                 let len = packet.len();
                 buf.set_len(len);
-                p.record_initiation(self.now);
                 self.transmit(peer, MessageKind::HandshakeInit, buf, egress);
                 true
             }

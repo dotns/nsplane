@@ -603,6 +603,88 @@ async fn first_contact_handshake_tags_reach_transport_admission() {
     handle.shutdown().await.unwrap();
 }
 
+struct CaptureConfirmation(mpsc::UnboundedSender<std::time::Instant>);
+
+impl nsplane::PacketFilter for CaptureConfirmation {
+    fn inbound(&self, _peer: PeerId, _packet: &mut PacketBuf) -> nsplane_core::Verdict {
+        nsplane_core::Verdict::Accept
+    }
+
+    fn outbound(&self, _peer: PeerId, _packet: &mut PacketBuf) -> nsplane_core::Verdict {
+        self.0.send(Instant::now().into_std()).unwrap();
+        nsplane_core::Verdict::Accept
+    }
+}
+
+#[tokio::test]
+async fn first_contact_confirmation_during_outbound_processing_is_superseded() {
+    for workers in [0, 1] {
+        let (_send, ingress) = mpsc::unbounded_channel();
+        let (egress, mut recv) = mpsc::channel(8);
+        let (capture, mut confirmed) = mpsc::unbounded_channel();
+        let transport = HandshakeTransport {
+            ingress: tokio::sync::Mutex::new(ingress),
+            egress,
+        };
+        let path = Path {
+            transport: transport.id(),
+            addr: addr_b(),
+            ecn: Ecn::NotEct,
+        };
+        let (source, local, _mtu) = ChannelSource::new(1, 1420);
+        let (sink, _delivered) = ChannelSink::new(1);
+        let engine = EngineBuilder::new(source, sink)
+            .transport(transport)
+            .private_key(secret(1))
+            .filter(Box::new(CaptureConfirmation(capture)))
+            .crypto_workers(workers)
+            .build()
+            .unwrap();
+        let handle = engine.handle();
+        let remote_key = PublicKey::from(&secret(2));
+        let mut peer = Peer::new(remote_key);
+        peer.path = Some(path);
+        peer.allowed_ips = vec![AllowedIp {
+            addr: IP_B.into(),
+            cidr: 32,
+        }];
+        handle.add_or_update_peer(peer).await.unwrap();
+        let id = handle.peer_id(remote_key).await.unwrap().unwrap();
+        let egress = HandshakeEgress {
+            path,
+            tag: std::num::NonZeroU64::new(9),
+        };
+
+        local
+            .send(PacketBuf::from_packet(&ipv4(IP_A, IP_B, b"first contact")))
+            .await
+            .unwrap();
+        let captured = timeout(WAIT, confirmed.recv()).await.unwrap().unwrap();
+        let (_, init) = timeout(WAIT, recv.recv()).await.unwrap().unwrap();
+        assert!(matches!(
+            Tunn::parse_incoming_packet(init.as_packet()),
+            Ok(nsplane_core::noise::Packet::HandshakeInit(_))
+        ));
+        assert_eq!(
+            handle
+                .rearm_handshake_on(id, captured, egress)
+                .await
+                .unwrap(),
+            HandshakeRearm::Superseded,
+            "crypto workers: {workers}"
+        );
+
+        let later = Instant::now().into_std();
+        assert_eq!(
+            handle.rearm_handshake_on(id, later, egress).await.unwrap(),
+            HandshakeRearm::Initiated,
+        );
+        let (_, rearm) = timeout(WAIT, recv.recv()).await.unwrap().unwrap();
+        assert_eq!(rearm.tag(), egress.tag);
+        handle.shutdown().await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn replaced_transport_keeps_traffic_flowing() {
     let (mut a, mut b) = peered().await;

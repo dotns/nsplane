@@ -889,7 +889,8 @@ receive buffer. A path policy can authorize a reply from that tag and return
 `HandshakeReply::Send(HandshakeEgress { path, tag })`.
 
 To re-arm a pending contact, save the confirmation's monotonic `Instant` and the installed
-`PeerId`, then call `EngineHandle::rearm_handshake_on(peer, confirmed_at, egress)`. Use
+`PeerId`, then call `EngineHandle::rearm_handshake_on(peer, confirmed_at, egress)`. Capture
+the event time with `tokio::time::Instant::now().into_std()` to match the engine clock. Use
 `HandshakeRearm::NoPendingInitiation` to distinguish a peer with no outstanding attempt and
 `HandshakeRearm::Superseded` when an attempt at or after the confirmation already exists.
 `HandshakeRearm::Initiated` reports a queued initiation. The transport handles send admission
@@ -898,3 +899,9 @@ and any delivery results separately. See the [core reference](nsplane-core.md) f
 For both tagged control messages, consume the tag from the actual buffer passed to
 `Transport::send_batch` or `Transport::try_send_batch`. The byte-oriented `send` adapter carries
 only the datagram bytes and path.
+
+`replace_transport` hands a still-queued buffer and its tag to the replacement using the
+same transport ID. Bind the permit to the datagram's peer and path and to the live
+transport or registration instance. Use a tag namespace shared across replacements, or
+encode the instance in the tag, so the replacement cannot resolve a queued tag as its own
+unrelated permit. Reject the datagram at admission if the binding is stale.

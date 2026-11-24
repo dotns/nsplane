@@ -1994,6 +1994,10 @@ fn first_contact_rearm_tracks_newer_initiations_and_keeps_its_budget_across_retr
         None
     );
     assert_eq!(
+        a.rearm_handshake_on(id, tick, egress, tick + second),
+        Superseded
+    );
+    assert_eq!(
         a.rearm_handshake_on(id, tick + second, egress, tick + second),
         AlreadyRearmed
     );
@@ -2017,6 +2021,29 @@ fn first_contact_rearm_tracks_newer_initiations_and_keeps_its_budget_across_retr
         a.rearm_handshake_on(id, expired + second, egress, expired + second),
         Initiated
     );
+}
+
+#[test]
+fn first_contact_confirmation_equal_to_sampled_format_time_is_superseded() {
+    static FORMAT_TIME: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+    let supplied = Instant::now();
+    let formatted = supplied + Duration::from_millis(1);
+    FORMAT_TIME.set(formatted).unwrap();
+    let (a, id) = core_with_peer(1, 2, path(2), supplied);
+    let mut a = a.with_initiation_clock(|| *FORMAT_TIME.get().unwrap());
+    let egress = crate::HandshakeEgress {
+        path: path(4),
+        tag: None,
+    };
+
+    a.force_handshake_on(id, path(3), supplied);
+    only_transmit(&mut a, path(3), MessageKind::HandshakeInit);
+    assert_eq!(
+        a.rearm_handshake_on(id, formatted, egress, formatted),
+        crate::HandshakeRearm::Superseded,
+    );
+    assert!(a.poll_output().is_none());
 }
 
 #[test]

@@ -8,7 +8,7 @@ packet filter chain. It does no I/O and keeps no clock; `nsplane` drives it. Bui
 
 | Part | Entry points | Supporting types |
 |---|---|---|
-| main | `Core` (`handle_input`, `handle_datagrams` / `handle_locals`, the `_deferred` forms and `complete_job`, `handle_timeout` / `poll_timeout`, `poll_output`, `inject_inbound` / `inject_outbound` / `inject_outbound_on`, `receive_plaintext`, `force_handshake` / `force_handshake_on` / `rearm_handshake_on`, `route`, `data_path`, `is_remote_index`, `set_peer_pad_limit`, `set_plaintext_egress`, `peer_stats` / `all_peer_stats` / `peer_has_session` / `peer_path`, `unanswered_handshakes` / `total_unanswered_handshakes`, `recycle`, `add_local_identity` / `add_local_identity_on` / `remove_local_identity` / `local_identities`, `peer_id_in`, `set_local_sources`, `route_from`); traits `PathPolicy` (`select`, `handshake_reply`, `on_authenticated`, `observe_every_message`) and `PacketFilter` (`inbound`, `inbound_from`, `outbound`) | `CoreConfig`, `Input`, `Output` (`Transmit`, `Deliver`, `Event`, `Plaintext`, `Tracked`; non-exhaustive), `TrackedOutcome`, `ConfigChange`, `PeerConfig`, `AllowedIp`, `PeerStats` (`new`; non-exhaustive), `Event` (non-exhaustive), `ExpiryCause` (`SessionAge`, `HandshakeTimeout`; non-exhaustive), `Verdict`, `Roam`, `MessageKind`, `HandshakeReply`, `HandshakeEgress`, `HandshakeRearm`, `StandardRoaming`, `CryptoJob`, `LocalIdentityId`, `LocalIdentityInfo`, `reasons` |
+| main | `Core` (`with_initiation_clock`, `handle_input`, `handle_datagrams` / `handle_locals`, the `_deferred` forms and `complete_job`, `handle_timeout` / `poll_timeout`, `poll_output`, `inject_inbound` / `inject_outbound` / `inject_outbound_on`, `receive_plaintext`, `force_handshake` / `force_handshake_on` / `rearm_handshake_on`, `route`, `data_path`, `is_remote_index`, `set_peer_pad_limit`, `set_plaintext_egress`, `peer_stats` / `all_peer_stats` / `peer_has_session` / `peer_path`, `unanswered_handshakes` / `total_unanswered_handshakes`, `recycle`, `add_local_identity` / `add_local_identity_on` / `remove_local_identity` / `local_identities`, `peer_id_in`, `set_local_sources`, `route_from`); traits `PathPolicy` (`select`, `handshake_reply`, `on_authenticated`, `observe_every_message`) and `PacketFilter` (`inbound`, `inbound_from`, `outbound`) | `CoreConfig`, `Input`, `Output` (`Transmit`, `Deliver`, `Event`, `Plaintext`, `Tracked`; non-exhaustive), `TrackedOutcome`, `ConfigChange`, `PeerConfig`, `AllowedIp`, `PeerStats` (`new`; non-exhaustive), `Event` (non-exhaustive), `ExpiryCause` (`SessionAge`, `HandshakeTimeout`; non-exhaustive), `Verdict`, `Roam`, `MessageKind`, `HandshakeReply`, `HandshakeEgress`, `HandshakeRearm`, `StandardRoaming`, `CryptoJob`, `LocalIdentityId`, `LocalIdentityInfo`, `reasons` |
 
 ## Behavior
 
@@ -64,8 +64,11 @@ Hooks for a caller-driven path ladder, each unused by default:
   and messages other than initiations follow their usual processing.
 - `rearm_handshake_on(peer, confirmed_at, egress, now)` checks the peer's current sending
   session, latest formatted initiation and one-shot budget together. The confirmation must
-  strictly follow that initiation's admission time, including when a deferred local input
-  has formatted it but its job has yet to complete. A completed handshake, tunnel expiry,
+  strictly follow that initiation's timestamp. The engine samples its monotonic clock at
+  successful formatting, including when a deferred local input has formatted it but its job
+  has yet to complete. Standalone cores use the supplied time unless they select a clock with
+  `with_initiation_clock`. Checks return the first applicable result in this order:
+  `UnknownPeer`, `SessionEstablished`, `NoPendingInitiation`, `Superseded`, `AlreadyRearmed`. A completed handshake, tunnel expiry,
   replacement of the local key or removal of the peer clears the pending contact. Ordinary
   retries and explicit force calls update the time and keep a consumed budget. An approved
   re-arm sends the tag on an unmarked explicit path without adopting it.

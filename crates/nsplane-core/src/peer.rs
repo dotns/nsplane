@@ -296,7 +296,7 @@ impl Peer {
         completed
     }
 
-    /// Records the admission time of a formatted initiation, regardless of its route.
+    /// Records the timestamp of a formatted initiation, regardless of its route.
     pub(crate) fn record_initiation(&mut self, now: Option<Instant>) {
         if let Some(now) = now {
             self.pending_contact
