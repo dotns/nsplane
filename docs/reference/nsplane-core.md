@@ -1,8 +1,8 @@
 # nsplane-core
 
 The sans-I/O WireGuard engine core: peers, cryptokey routing, timers, path policy and the
-packet filter chain. It does no I/O and keeps no clock; `nsplane` drives it. Builds on
-`nsplane-noise` and `nsplane-packet`.
+packet filter chain. The core takes time from its driver and performs no I/O.
+It builds on `nsplane-noise` and `nsplane-packet`.
 
 ## Public API
 
@@ -14,7 +14,7 @@ packet filter chain. It does no I/O and keeps no clock; `nsplane` drives it. Bui
 
 ### Driving the core
 
-`Core` performs no I/O and keeps no clock of its own. A driver feeds it `Input`s (local
+A driver feeds `Core` its time and `Input`s (local
 packets, received datagrams, configuration changes) with `handle_input`, calls
 `handle_timeout` when `poll_timeout` is due, and drains `poll_output`: datagrams to
 transmit, packets to deliver, local packets handed out for plaintext egress, the outcomes of
@@ -68,10 +68,11 @@ Hooks for a caller-driven path ladder, each unused by default:
   successful formatting, including when a deferred local input has formatted it but its job
   has yet to complete. Standalone cores use the supplied time unless they select a clock with
   `with_initiation_clock`. Checks return the first applicable result in this order:
-  `UnknownPeer`, `SessionEstablished`, `NoPendingInitiation`, `Superseded`, `AlreadyRearmed`. A completed handshake, tunnel expiry,
-  replacement of the local key or removal of the peer clears the pending contact. Ordinary
-  retries and explicit force calls update the time and keep a consumed budget. An approved
-  re-arm sends the tag on an unmarked explicit path without adopting it.
+  `UnknownPeer`, `SessionEstablished`, `NoPendingInitiation`, `Superseded`, `AlreadyRearmed`.
+  A completed handshake, tunnel expiry, replacement of the local key or removal of the peer
+  clears the pending contact. Ordinary retries and explicit force calls update the time
+  and keep a consumed budget. An approved re-arm sends the tag on an unmarked explicit path
+  without adopting it.
 
 - `PathPolicy::observe_every_message` (read once when the core is built, `false` by default)
   makes the core call `on_authenticated` for every authenticated message, on the current path

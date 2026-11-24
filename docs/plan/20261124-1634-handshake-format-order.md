@@ -1,6 +1,6 @@
 # 20261124-1634-handshake-format-order Order handshake re-arms by successful formatting
 
-- **status**: implementing
+- **status**: completed
 - **createdAt**: 2026-11-24 16:34
 - **approvedAt**: 2026-11-24 16:34
 - **relatedTask**: 20261124-1634-handshake-format-order
