@@ -5,6 +5,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- nsplane-core: `PathPolicy::handshake_reply` can approve an explicit tagged reply or
+  refuse an authenticated initiation before the engine changes the peer's route or opens
+  a responder session. Refusals count under `reasons::HANDSHAKE_REPLY_REFUSED`.
+- nsplane and nsplane-core: `rearm_handshake_on` can repeat a pending first contact once
+  on a tagged explicit path when the most recent initiation predates the confirmation.
+
 ## [0.24.3] - 2026-11-22
 
 A Windows fix: an exclusive Wintun open no longer refuses what Windows keeps of a killed

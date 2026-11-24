@@ -18,7 +18,7 @@ use super::{
 use crate::filter::Verdict;
 use crate::job::{self, CryptoJob, Outcome};
 use crate::peer_table::{Destinations, OwnKey, PeerTable};
-use crate::policy::{MessageKind, Roam};
+use crate::policy::{HandshakeReply, MessageKind, Roam};
 use crate::reasons;
 use crate::types::{Event, LocalIdentityId, Output};
 
@@ -45,7 +45,7 @@ impl Core {
         if let Some(index) = data_index {
             return Some((data, index));
         }
-        self.receive_handshake(path, data.as_packet());
+        self.receive_handshake(path, &data);
         self.pool.put(data);
         None
     }
@@ -252,7 +252,7 @@ impl Core {
     /// identity of the peer that owns its receiver index.
     // Rare: out of line, so the data path that shares `handle_input` keeps a small frame.
     #[inline(never)]
-    fn receive_handshake(&mut self, path: Path, datagram: &[u8]) {
+    fn receive_handshake(&mut self, path: Path, datagram: &PacketBuf) {
         let (first, second) = {
             let mut keyed = self.peers.keyed_identities();
             (keyed.next(), keyed.next())
@@ -267,7 +267,7 @@ impl Core {
         let Some(message) = message.get_mut(..datagram.len()) else {
             return self.dropped(None, reasons::INVALID_PACKET);
         };
-        message.copy_from_slice(datagram);
+        message.copy_from_slice(datagram.as_packet());
 
         let target = match sole {
             Some((identity, own)) => Ok((identity.id, own, None)),
@@ -323,14 +323,42 @@ impl Core {
             self.pool.put(reply);
             return self.dropped(None, reasons::UNKNOWN_PEER);
         };
+        self.handle_peer_handshake(id, kind, packet, path, datagram, reply);
+    }
+
+    /// Authenticates a handshake for a known peer and handles its response and roaming.
+    fn handle_peer_handshake(
+        &mut self,
+        id: PeerId,
+        kind: MessageKind,
+        packet: Packet<'_>,
+        path: Path,
+        datagram: &PacketBuf,
+        mut reply: PacketBuf,
+    ) {
         let Some(p) = self.peers.peer_mut(id) else {
             return self.pool.put(reply);
         };
 
-        let verified = p
-            .tunnel_mut()
-            .handle_verified_packet(packet, &mut reply.with_headroom_mut()[HEADROOM..]);
+        let mut decision = HandshakeReply::Default;
+        let verified = {
+            let mut tunnel = p.tunnel_mut();
+            let dst = &mut reply.with_headroom_mut()[HEADROOM..];
+            match packet {
+                Packet::HandshakeInit(init) => {
+                    tunnel.handle_verified_handshake_init(&init, dst, || {
+                        decision = self.policy.handshake_reply(id, &path, datagram.tag());
+                        decision != HandshakeReply::Refuse
+                    })
+                }
+                packet => tunnel.handle_verified_packet(packet, dst),
+            }
+        };
         let reply_len = match verified {
+            TunnResult::Done if decision == HandshakeReply::Refuse => {
+                self.pool.put(reply);
+                return self.dropped(Some(id), reasons::HANDSHAKE_REPLY_REFUSED);
+            }
             TunnResult::Done => None,
             TunnResult::WriteToNetwork(packet) => Some(packet.len()),
             TunnResult::Err(e) => {
@@ -356,7 +384,11 @@ impl Core {
         reply.set_len(reply_len);
         let reply_kind = message_kind(reply.as_packet());
         self.authenticated(id, path, kind, completed);
-        self.transmit(id, reply_kind, reply);
+        let egress = match decision {
+            HandshakeReply::Send(egress) => Some(egress),
+            HandshakeReply::Default | HandshakeReply::Refuse => None,
+        };
+        self.transmit(id, reply_kind, reply, egress);
         // A response completed the handshake this side started: its session sends at once.
         // The session of an answered initiation does not until the initiator confirms it, and
         // flushing before would start a handshake of this side's own for the queued packets.
