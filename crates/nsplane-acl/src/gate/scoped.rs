@@ -185,6 +185,9 @@ impl FlowGate {
     /// Evaluate as in [`Self::evaluate_inbound_in`], also capturing the
     /// exact authorization of an enforced, unfragmented initial TCP SYN.
     /// An allowed retransmission of that SYN reports the same identity.
+    /// From then on the flow's FIN and RST progress comes only from
+    /// [`Self::close_inbound_tcp`], reported by the connection that owns the
+    /// identity; FIN and RST flags of packets on the tuple leave it unchanged.
     #[must_use]
     pub fn evaluate_inbound_in_with_tcp_flow(
         &self,

@@ -507,9 +507,11 @@ impl FlowGate {
         }
         if meta.tcp_terminal()
             && let Some(flow) = shard.family().flows.get_mut(flow_key)
+            && flow.tcp_flow.is_none()
         {
             // Keep the short terminal tail so FIN/ACK or RST acknowledgement
-            // packets remain valid, then reclaim deterministically.
+            // packets remain valid, then reclaim deterministically. A flow
+            // with an identity takes close progress only from its connection.
             flow.observe_tcp_close(input.direction, meta.tcp_flags, now, &counts.timeouts);
         }
         Some(Step::Done(valid_state(scope)))

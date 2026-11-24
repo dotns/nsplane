@@ -97,6 +97,8 @@ pub(super) struct FlowState {
     pub(super) enforced: bool,
     pub(super) close: TcpClose,
     /// Set when a scoped evaluator requests an identity for this inbound flow.
+    /// The flow's connection then reports its close progress; FIN and RST
+    /// flags of packets matching the tuple no longer change it.
     pub(super) tcp_flow: Option<TcpFlowId>,
     pub(super) expires_at: Instant,
 }
@@ -131,16 +133,28 @@ impl FlowState {
         now: Instant,
         timeouts: &GateTimeouts,
     ) {
-        if tcp_flags & 0x04 != 0 {
-            self.close.reset = true;
-        }
-        if tcp_flags & 0x01 != 0 {
-            if direction == self.initiator {
-                self.close.fin_initiator = true;
-            } else {
-                self.close.fin_responder = true;
-            }
-        }
+        let fin = tcp_flags & 0x01 != 0;
+        self.record_tcp_close(
+            TcpClose {
+                fin_initiator: fin && direction == self.initiator,
+                fin_responder: fin && direction != self.initiator,
+                reset: tcp_flags & 0x04 != 0,
+            },
+            now,
+            timeouts,
+        );
+    }
+
+    /// Add `close` to the flow's progress and shorten its lifetime to match.
+    pub(super) fn record_tcp_close(
+        &mut self,
+        close: TcpClose,
+        now: Instant,
+        timeouts: &GateTimeouts,
+    ) {
+        self.close.fin_initiator |= close.fin_initiator;
+        self.close.fin_responder |= close.fin_responder;
+        self.close.reset |= close.reset;
         if self.close.terminal() {
             self.expires_at = self.expires_at.min(now + timeouts.tcp_closed);
         } else if self.close.closing() {
