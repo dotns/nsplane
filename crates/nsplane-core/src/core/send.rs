@@ -13,11 +13,11 @@ use nsplane_noise::noise::{DATA_HEADER_SZ, Tunn, TunnResult};
 use nsplane_packet::{Ecn, HEADROOM, PacketBuf, PacketPool, Path, PeerId, TAILROOM};
 
 use super::route_cache::Lookups;
-use super::{BUF_SIZE, Core, HANDSHAKE_INIT_SZ, message_kind};
+use super::{BUF_SIZE, Clock, Core, HANDSHAKE_INIT_SZ, message_kind};
 use crate::filter::Verdict;
 use crate::job::{self, CryptoJob, Outcome};
 use crate::peer::Peer;
-use crate::policy::{MessageKind, PathPolicy, Roam};
+use crate::policy::{HandshakeEgress, MessageKind, PathPolicy, Roam};
 use crate::reasons;
 use crate::types::{Event, Output, TrackedOutcome};
 
@@ -131,6 +131,7 @@ impl Core {
             return self.pool.put(packet);
         };
         let outcome = job::seal(&mut p.tunnel_mut(), &mut packet, len);
+        record_sealed_initiation(p, self.clock, &packet, &outcome);
         let path = Path {
             ecn: Ecn::NotEct,
             ..path
@@ -162,6 +163,7 @@ impl Core {
             return self.pool.put(packet);
         };
         let outcome = job::seal(&mut peer.tunnel_mut(), &mut packet, len);
+        record_sealed_initiation(peer, self.clock, &packet, &outcome);
         sealed(
             &mut self.outputs,
             &mut self.pool,
@@ -187,7 +189,11 @@ impl Core {
             self.pool.put(packet);
             return None;
         };
-        Some(CryptoJob::seal(id, &mut peer.tunnel_mut(), packet, len))
+        let job = CryptoJob::seal(id, &mut peer.tunnel_mut(), packet, len);
+        if let Some(outcome) = job.prepared_outcome() {
+            record_sealed_initiation(peer, self.clock, &job.buf, outcome);
+        }
+        Some(job)
     }
 
     /// Routes a local packet, runs the outbound filters with `filter` and lays the packet out
@@ -302,6 +308,7 @@ impl Core {
         match initiation {
             TunnResult::WriteToNetwork(initiation) => {
                 let len = initiation.len();
+                peer.record_initiation(self.clock.initiation_time());
                 buf.set_len(len);
                 transmit(
                     &mut self.outputs,
@@ -352,10 +359,13 @@ impl Core {
             let TunnResult::WriteToNetwork(packet) = queued else {
                 return self.pool.put(buf);
             };
+            // Without a session the tunnel answers with a handshake initiation instead.
+            let kind = message_kind(packet);
+            if kind == MessageKind::HandshakeInit {
+                peer.record_initiation(self.clock.initiation_time());
+            }
             let len = packet.len();
             buf.set_len(len);
-            // Without a session the tunnel answers with a handshake initiation instead.
-            let kind = message_kind(buf.as_packet());
             transmit(
                 &mut self.outputs,
                 &mut self.pool,
@@ -368,15 +378,32 @@ impl Core {
         }
     }
 
-    /// Transmits a message of `kind` to `peer` on the path chosen by the policy.
-    pub(super) fn transmit(&mut self, id: PeerId, kind: MessageKind, data: PacketBuf) {
+    /// Transmits a message of `kind` to `peer` on the explicit egress or the chosen path.
+    pub(super) fn transmit(
+        &mut self,
+        id: PeerId,
+        kind: MessageKind,
+        mut data: PacketBuf,
+        egress: Option<HandshakeEgress>,
+    ) {
         let Some(peer) = self.peers.peer_mut(id) else {
             return self.pool.put(data);
+        };
+        let fixed;
+        let policy: &dyn PathPolicy = if let Some(egress) = egress {
+            data.set_tag(egress.tag);
+            fixed = Fixed(Path {
+                ecn: Ecn::NotEct,
+                ..egress.path
+            });
+            &fixed
+        } else {
+            self.policy.as_ref()
         };
         transmit(
             &mut self.outputs,
             &mut self.pool,
-            self.policy.as_ref(),
+            policy,
             id,
             peer,
             kind,
@@ -395,6 +422,16 @@ impl PathPolicy for Fixed {
 
     fn on_authenticated(&self, _peer: PeerId, _from: &Path, _kind: MessageKind) -> Roam {
         Roam::Keep
+    }
+}
+
+/// Records an initiation formatted in the local packet's buffer.
+fn record_sealed_initiation(peer: &mut Peer, clock: Clock, buf: &PacketBuf, outcome: &Outcome) {
+    if matches!(outcome, Outcome::Sealed(HANDSHAKE_INIT_SZ))
+        && let Some(datagram) = buf.as_packet().get(..HANDSHAKE_INIT_SZ)
+        && message_kind(datagram) == MessageKind::HandshakeInit
+    {
+        peer.record_initiation(clock.initiation_time());
     }
 }
 

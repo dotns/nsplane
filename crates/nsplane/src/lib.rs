@@ -66,8 +66,8 @@ pub use map::{MapSink, MapSource, MapVerdict};
 pub use merge::MergeSource;
 pub use nsplane_core::reasons;
 pub use nsplane_core::{
-    AllowedIp, ExpiryCause, InboundDestinations, LocalIdentityId, PacketFilter, PathPolicy,
-    PeerStats, StandardRoaming, x25519,
+    AllowedIp, ExpiryCause, HandshakeEgress, HandshakeRearm, HandshakeReply, InboundDestinations,
+    LocalIdentityId, PacketFilter, PathPolicy, PeerStats, StandardRoaming, x25519,
 };
 pub use nsplane_packet::{
     Ecn, HEADROOM, MAX_BATCH, PacketBatch, PacketBuf, PacketPool, Path, PeerId, SharedPacketPool,

@@ -1830,3 +1830,344 @@ fn allowed_ips_are_listed_in_trie_order_per_peer() {
     assert_eq!(each.len(), 2);
     assert_eq!(core.all_peer_stats(), each);
 }
+
+struct ReplyPolicy;
+
+impl PathPolicy for ReplyPolicy {
+    fn select(&self, _peer: PeerId, _kind: MessageKind) -> Option<Path> {
+        None
+    }
+
+    fn on_authenticated(&self, _peer: PeerId, _from: &Path, _kind: MessageKind) -> Roam {
+        Roam::Adopt
+    }
+
+    fn handshake_reply(
+        &self,
+        peer: PeerId,
+        from: &Path,
+        ingress_tag: Option<std::num::NonZeroU64>,
+    ) -> crate::HandshakeReply {
+        assert_eq!(peer, PeerId::new(1));
+        assert_eq!(*from, path(3));
+        match ingress_tag.map(std::num::NonZeroU64::get) {
+            Some(17) => crate::HandshakeReply::Refuse,
+            Some(18) => crate::HandshakeReply::Send(crate::HandshakeEgress {
+                path: path(4),
+                tag: std::num::NonZeroU64::new(19),
+            }),
+            _ => crate::HandshakeReply::Default,
+        }
+    }
+}
+
+fn reply_pair(now: Instant) -> (Core, Core, PeerId) {
+    let (mut a, b_id) = core_with_peer(1, 2, path(2), now);
+    let (mut b, _) = core_with_peer(2, 1, path(1), now);
+    b.policy = Box::new(ReplyPolicy);
+    a.force_handshake(b_id, None, now);
+    (a, b, b_id)
+}
+
+#[test]
+fn first_contact_refusal_neither_roams_nor_replies() {
+    let now = Instant::now();
+    let (mut a, mut b, _) = reply_pair(now);
+    let a_id = b.peers().next().unwrap();
+    let mut init = transmits(&mut a).pop().unwrap();
+    init.set_tag(std::num::NonZeroU64::new(17));
+    b.handle_datagrams([(path(3), init.clone())], now);
+    assert!(matches!(
+        b.poll_output(),
+        Some(Output::Event(Event::Dropped {
+            peer: Some(peer),
+            reason: reasons::HANDSHAKE_REPLY_REFUSED
+        })) if peer == a_id
+    ));
+    assert!(b.poll_output().is_none());
+    assert_eq!(b.peer_path(a_id), Some(Some(path(1))));
+    assert_eq!(b.peer_stats(a_id).unwrap().tx, 0);
+
+    // The refusal did not commit the replay timestamp.
+    init.set_tag(std::num::NonZeroU64::new(18));
+    b.handle_datagrams([(path(3), init)], now);
+    let reply = only_transmit(&mut b, path(4), MessageKind::HandshakeResponse);
+    assert_eq!(reply.tag(), std::num::NonZeroU64::new(19));
+}
+
+#[test]
+fn first_contact_tagged_reply_bypasses_path_selection() {
+    let now = Instant::now();
+    let (mut a, mut b, _) = reply_pair(now);
+    let a_id = b.peers().next().unwrap();
+    let mut init = transmits(&mut a).pop().unwrap();
+    init.set_tag(std::num::NonZeroU64::new(18));
+    b.handle_input(
+        Input::Datagram {
+            path: path(3),
+            data: init,
+        },
+        now,
+    );
+    let reply = only_transmit(&mut b, path(4), MessageKind::HandshakeResponse);
+    assert_eq!(reply.tag(), std::num::NonZeroU64::new(19));
+    assert!(!reply.is_tracked());
+    assert_eq!(b.peer_path(a_id), Some(Some(path(3))));
+}
+
+#[test]
+fn first_contact_default_reply_still_roams() {
+    let now = Instant::now();
+    let (mut a, mut b, _) = reply_pair(now);
+    let mut init = transmits(&mut a).pop().unwrap();
+    init.set_tag(std::num::NonZeroU64::new(20));
+    b.handle_input(
+        Input::Datagram {
+            path: path(3),
+            data: init,
+        },
+        now,
+    );
+    let reply = only_transmit(&mut b, path(3), MessageKind::HandshakeResponse);
+    assert_eq!(reply.tag(), None);
+}
+
+fn only_transmit(core: &mut Core, expected: Path, kind: MessageKind) -> PacketBuf {
+    let mut sent = std::iter::from_fn(|| core.poll_output()).filter_map(|output| match output {
+        Output::Transmit { path, data } => Some((path, data)),
+        _ => None,
+    });
+    let (path, packet) = sent.next().unwrap();
+    assert_eq!(path, expected);
+    assert_eq!(message_kind(packet.as_packet()), kind);
+    assert!(sent.next().is_none());
+    packet
+}
+
+#[test]
+fn first_contact_rearm_tracks_newer_initiations_and_keeps_its_budget_across_retries() {
+    use crate::HandshakeRearm::*;
+
+    let now = Instant::now();
+    let (mut a, id) = core_with_peer(1, 2, path(2), now);
+    let egress = crate::HandshakeEgress {
+        path: Path {
+            ecn: Ecn::Ce,
+            ..path(4)
+        },
+        tag: std::num::NonZeroU64::new(19),
+    };
+    let second = Duration::from_secs(1);
+    assert_eq!(
+        a.rearm_handshake_on(id, now, egress, now),
+        NoPendingInitiation
+    );
+
+    a.force_handshake(id, None, now);
+    assert_eq!(
+        only_transmit(&mut a, path(2), MessageKind::HandshakeInit).tag(),
+        None
+    );
+    a.force_handshake_on(id, path(3), now + second * 2);
+    assert_eq!(
+        only_transmit(&mut a, path(3), MessageKind::HandshakeInit).tag(),
+        None
+    );
+    assert_eq!(
+        a.rearm_handshake_on(id, now + second, egress, now + second * 3),
+        Superseded
+    );
+    assert!(a.poll_output().is_none());
+    assert_eq!(
+        a.rearm_handshake_on(id, now + second * 3, egress, now + second * 4),
+        Initiated
+    );
+    let init = only_transmit(&mut a, path(4), MessageKind::HandshakeInit);
+    assert_eq!(init.tag(), egress.tag);
+    assert!(!init.is_tracked());
+    assert_eq!(a.peer_path(id), Some(Some(path(2))));
+
+    let tick = now + second * 4 + RETRY;
+    a.handle_timeout(tick);
+    assert_eq!(
+        only_transmit(&mut a, path(2), MessageKind::HandshakeInit).tag(),
+        None
+    );
+    assert_eq!(
+        a.rearm_handshake_on(id, tick, egress, tick + second),
+        Superseded
+    );
+    assert_eq!(
+        a.rearm_handshake_on(id, tick + second, egress, tick + second),
+        AlreadyRearmed
+    );
+    assert!(a.poll_output().is_none());
+
+    // A timeout ends the contact. A later ordinary initiation starts another.
+    let expired = now + Duration::from_secs(100);
+    a.handle_timeout(expired);
+    assert!(transmits(&mut a).is_empty());
+    assert_eq!(
+        a.rearm_handshake_on(id, expired, egress, expired),
+        NoPendingInitiation
+    );
+    a.force_handshake(id, None, expired);
+    only_transmit(&mut a, path(2), MessageKind::HandshakeInit);
+    assert_eq!(
+        a.rearm_handshake_on(id, expired, egress, expired + second),
+        Superseded
+    );
+    assert_eq!(
+        a.rearm_handshake_on(id, expired + second, egress, expired + second),
+        Initiated
+    );
+}
+
+#[test]
+fn first_contact_confirmation_equal_to_sampled_format_time_is_superseded() {
+    static FORMAT_TIME: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+    let supplied = Instant::now();
+    let formatted = supplied + Duration::from_millis(1);
+    FORMAT_TIME.set(formatted).unwrap();
+    let (a, id) = core_with_peer(1, 2, path(2), supplied);
+    let mut a = a.with_initiation_clock(|| *FORMAT_TIME.get().unwrap());
+    let egress = crate::HandshakeEgress {
+        path: path(4),
+        tag: None,
+    };
+
+    a.force_handshake_on(id, path(3), supplied);
+    only_transmit(&mut a, path(3), MessageKind::HandshakeInit);
+    assert_eq!(
+        a.rearm_handshake_on(id, formatted, egress, formatted),
+        crate::HandshakeRearm::Superseded,
+    );
+    assert!(a.poll_output().is_none());
+}
+
+#[test]
+fn first_contact_rearm_uses_format_time_before_deferred_completion() {
+    use crate::HandshakeRearm::*;
+
+    let [mut a, _] = core_pair(true);
+    let id = a.peers().next().unwrap();
+    let now = Instant::now();
+    let confirmed = now + Duration::from_millis(1);
+    let egress = crate::HandshakeEgress {
+        path: path(4),
+        tag: None,
+    };
+
+    a.force_handshake(id, None, now);
+    transmits(&mut a);
+    // Retire this peer and start fresh so the next local packet formats an initiation.
+    let key = a.peer_stats(id).unwrap().public_key;
+    a.handle_input(Input::Config(ConfigChange::RemovePeer(key)), now);
+    let mut config = PeerConfig::new(key);
+    config.allowed_ips = vec!["10.0.0.2/32".parse().unwrap()];
+    config.path = Some(path(2));
+    a.handle_input(Input::Config(ConfigChange::AddOrUpdatePeer(config)), now);
+    let replacement = a.peer_id(&key).unwrap();
+    assert_ne!(id, replacement);
+    assert_eq!(
+        a.rearm_handshake_on(id, confirmed, egress, confirmed),
+        UnknownPeer
+    );
+    let job = a
+        .handle_input_deferred(
+            Input::Local {
+                packet: local_packet(100),
+            },
+            now,
+        )
+        .unwrap();
+    a.handle_input(
+        Input::Config(ConfigChange::SetKeepalive {
+            peer: key,
+            interval: Some(0),
+        }),
+        confirmed,
+    );
+    a.complete_job(job);
+    only_transmit(&mut a, path(2), MessageKind::HandshakeInit);
+    assert_eq!(
+        a.rearm_handshake_on(replacement, confirmed, egress, confirmed),
+        Initiated
+    );
+}
+
+#[test]
+fn first_contact_rearm_defers_to_timer_and_resets_on_completion() {
+    use crate::HandshakeRearm::*;
+
+    let [mut a, mut b] = core_pair(false);
+    let id = a.peers().next().unwrap();
+    let other = b.peers().next().unwrap();
+    let now = Instant::now();
+    let second = Duration::from_secs(1);
+    let egress = crate::HandshakeEgress {
+        path: path(4),
+        tag: None,
+    };
+    let current = a.peer_path(id).unwrap().unwrap();
+
+    a.handle_input(
+        Input::Local {
+            packet: local_packet(100),
+        },
+        now,
+    );
+    only_transmit(&mut a, current, MessageKind::HandshakeInit);
+    a.handle_timeout(now + RETRY);
+    only_transmit(&mut a, current, MessageKind::HandshakeInit);
+    assert_eq!(
+        a.rearm_handshake_on(id, now + second, egress, now + RETRY),
+        Superseded
+    );
+    assert!(a.poll_output().is_none());
+    assert_eq!(
+        a.rearm_handshake_on(id, now + RETRY + second, egress, now + RETRY + second),
+        Initiated
+    );
+
+    let remote = b.peer_path(other).unwrap().unwrap();
+    let init = only_transmit(&mut a, path(4), MessageKind::HandshakeInit);
+    b.handle_input(
+        Input::Datagram {
+            path: remote,
+            data: init,
+        },
+        now + RETRY + second,
+    );
+    let response = only_transmit(&mut b, remote, MessageKind::HandshakeResponse);
+    a.handle_input(
+        Input::Datagram {
+            path: current,
+            data: response,
+        },
+        now + RETRY + second,
+    );
+    assert_eq!(
+        a.rearm_handshake_on(id, now + RETRY + second, egress, now + RETRY + second),
+        SessionEstablished
+    );
+    assert!(a.peers.peer(id).unwrap().pending_contact.is_none());
+}
+
+#[test]
+fn first_contact_invalid_initiation_skips_the_reply_hook() {
+    let now = Instant::now();
+    let (mut a, mut b, _) = reply_pair(now);
+    let mut init = transmits(&mut a).pop().unwrap();
+    // An initiation with an invalid MAC must never call the policy, which expects path(3).
+    init.as_packet_mut()[116] ^= 1;
+    b.handle_input(
+        Input::Datagram {
+            path: path(2),
+            data: init,
+        },
+        now,
+    );
+    assert_eq!(drops(&mut b), [reasons::INVALID_HANDSHAKE]);
+}

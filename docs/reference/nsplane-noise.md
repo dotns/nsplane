@@ -59,3 +59,8 @@ replayed counter, expired session, under load). The engine maps them onto its dr
 
 - [nsplane-core](nsplane-core.md): the engine core on `Tunn`.
 - [Architecture: crypto](../architecture.md#crypto): the cryptographic primitives.
+
+An initiation that passed an external handshake gate can be processed with
+`Tunn::handle_verified_handshake_init`. Its synchronous authorization callback runs after
+authenticating the initiator and checking its timestamp. Declining returns `TunnResult::Done`
+before updating the timestamp or creating the response session.

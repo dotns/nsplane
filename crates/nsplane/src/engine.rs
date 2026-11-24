@@ -339,7 +339,7 @@ pub(crate) fn spawn<Src: PacketSource, Snk: PacketSink>(parts: Parts<Src, Snk>) 
     let receipts = parts.tracked.as_ref().map(|t| Arc::clone(&t.receipts.0));
     let send_errors = SendErrors::new(signal, receipts.clone());
 
-    let mut core = Core::new(parts.core);
+    let mut core = Core::new(parts.core).with_initiation_clock(now);
     // Starts the core's timer schedule, so the timers run from the start.
     core.handle_timeout(now());
     let deadline = core

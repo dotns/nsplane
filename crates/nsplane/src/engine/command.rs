@@ -53,6 +53,13 @@ impl Owner {
                 self.inject(injection);
                 let _ = reply.send(());
             }
+            Command::RearmHandshake(peer, confirmed_at, egress, reply) => {
+                let decision = self
+                    .core
+                    .rearm_handshake_on(peer, confirmed_at, egress, now());
+                self.drain(false);
+                let _ = reply.send(decision);
+            }
             Command::AddTransport(transport, reply) => {
                 let _ = reply.send(self.add_transport(transport));
             }
@@ -419,6 +426,7 @@ pub(super) const fn settles(command: &Command) -> bool {
             | Command::PeerHasSession(..)
             | Command::Peers(..)
             | Command::Inject(..)
+            | Command::RearmHandshake(..)
             | Command::DropCounters(..)
             | Command::Status(..)
             | Command::UnansweredHandshakes(..)
