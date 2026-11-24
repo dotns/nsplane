@@ -1,6 +1,6 @@
 # 20261124-1607-first-contact-handshake Authorize and re-arm first-contact handshakes
 
-- **status**: implementing
+- **status**: completed
 - **createdAt**: 2026-11-24 16:07
 - **approvedAt**: 2026-11-24 16:07
 - **relatedTask**: 20261124-1607-first-contact-handshake
