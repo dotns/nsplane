@@ -78,4 +78,4 @@ Each plan is a single line linking to its detail file. All detailed information 
 
 - [x] [**20261124-1607-first-contact-handshake Authorize and re-arm first-contact handshakes**](20261124-1607-first-contact-handshake.md) `2026-11-24`
 
-- [-] [**20261124-1634-handshake-format-order Order handshake re-arms by successful formatting**](20261124-1634-handshake-format-order.md) `2026-11-24`
+- [x] [**20261124-1634-handshake-format-order Order handshake re-arms by successful formatting**](20261124-1634-handshake-format-order.md) `2026-11-24`

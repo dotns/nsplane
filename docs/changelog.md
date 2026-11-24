@@ -1000,3 +1000,9 @@ adapter leaves behind, and the `tun_node` example runs on Windows.
 Completed the authenticated handshake reply and first-contact re-arm plan
 (`20261124-1607-first-contact-handshake`). The affected core and transport tests passed
 in the workspace gate, and the gateway built against the local `0.25.0-rc.1` packages.
+
+## 2026-11-24 16:46 [progress]
+
+Completed the handshake formatting order follow-up (`20261124-1634-handshake-format-order`). The engine stamps
+initiations with its monotonic clock at successful formatting. The regression
+tests confirm that stale and equal-time confirmations do not spend the budget. The workspace gate and gateway build passed.
