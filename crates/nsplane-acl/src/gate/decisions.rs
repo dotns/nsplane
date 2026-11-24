@@ -1,6 +1,6 @@
 //! Packet evaluation and decision recording.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
@@ -17,7 +17,7 @@ use super::snapshot::Snapshot;
 use super::state::{
     Admission, FlowKey, FlowState, FragmentDisposition, Lookup, Shard, TcpClose, protocol_timeout,
 };
-use super::{FlowGate, GateDecision, GateReason, PacketDirection, mode_decision};
+use super::{FlowGate, GateDecision, GateReason, PacketDirection, TcpFlowId, mode_decision};
 
 /// The scopes a packet's addresses fall under.
 #[derive(Debug, Clone, Copy)]
@@ -98,6 +98,22 @@ pub(super) struct PacketInput<'a, A: GateAddr> {
 }
 
 impl<A: GateAddr> PacketInput<'_, A> {
+    fn tcp_flow_slot(
+        &self,
+        scope: &CompiledScope,
+        meta: &PacketMeta<A>,
+    ) -> Option<&RefCell<Option<TcpFlowId>>> {
+        if scope.enforce
+            && self.direction == PacketDirection::Inbound
+            && meta.tcp_initial_syn()
+            && !meta.more_fragments
+        {
+            self.scoping?.tcp_flow
+        } else {
+            None
+        }
+    }
+
     /// Report the grant of `flow` to a scoped evaluation.
     fn found_flow(&self, flow: &FlowState) {
         if let Some(scoping) = self.scoping {
@@ -290,6 +306,8 @@ impl FlowGate {
             Authorization::NoGrant => return Step::Done(deny(scope, GateReason::NoGrant)),
         };
         let now = self.now(input);
+        let tcp_flow_slot = input.tcp_flow_slot(scope, meta);
+        let tcp_flow = tcp_flow_slot.map(|_| TcpFlowId::new());
         let admission = shard.insert_flow_with_fragment(
             flow_key,
             FlowState {
@@ -298,6 +316,7 @@ impl FlowGate {
                 rule: rule.clone(),
                 enforced: scope.enforce,
                 close: TcpClose::default(),
+                tcp_flow: tcp_flow.clone(),
                 expires_at: now + protocol_timeout::<A>(meta.protocol, &counts.timeouts),
             },
             meta.more_fragments
@@ -308,6 +327,9 @@ impl FlowGate {
         );
         Step::Done(match admission {
             Admission::Admitted => {
+                if let Some(slot) = tcp_flow_slot {
+                    slot.replace(tcp_flow);
+                }
                 mode_decision(scope.enforce, true, GateReason::Granted, Some(rule.clone()))
             }
             Admission::Full => deny(scope, GateReason::StateCapacity),
@@ -441,8 +463,7 @@ impl FlowGate {
                 // Flow keys are direction-independent so return traffic finds
                 // the initiator's state. A bare SYN in the opposite direction is
                 // nevertheless a new connection, not a return packet. Terminal
-                // state also cannot be recycled into another connection until
-                // its short FIN/RST tail expires.
+                // state cannot be recycled while the original entry is live.
                 if meta.tcp_initial_syn()
                     && (existing.close.closing() || input.direction != existing.initiator)
                 {
@@ -454,6 +475,11 @@ impl FlowGate {
                 }
                 existing.touch::<A>(flow_key.protocol, now, &counts.timeouts);
                 input.found_flow(existing);
+                if let Some(slot) = input.tcp_flow_slot(scope, meta) {
+                    slot.replace(Some(
+                        existing.tcp_flow.get_or_insert_with(TcpFlowId::new).clone(),
+                    ));
+                }
                 true
             });
         match touched {

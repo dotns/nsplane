@@ -18,11 +18,11 @@ use std::time::{Duration, Instant};
 
 use nsplane_packet::PeerId;
 
-use super::PacketDirection;
 use super::addr::GateAddr;
 use super::config::{GateConfig, GateTimeouts};
 use super::hash::FastMap;
 use super::policy::Slot;
+use super::{PacketDirection, TcpFlowId};
 use crate::rules::{RuleId, Transport};
 
 /// How long a sweep that reclaimed nothing keeps the next one of the same
@@ -96,6 +96,8 @@ pub(super) struct FlowState {
     pub(super) rule: RuleId,
     pub(super) enforced: bool,
     pub(super) close: TcpClose,
+    /// Set when a scoped evaluator requests an identity for this inbound flow.
+    pub(super) tcp_flow: Option<TcpFlowId>,
     pub(super) expires_at: Instant,
 }
 
@@ -459,7 +461,7 @@ impl<A: GateAddr> FamilyShard<'_, A> {
         }
     }
 
-    fn remove_flow(&mut self, key: &FlowKey<A>, counts: &Counts) {
+    pub(super) fn remove_flow(&mut self, key: &FlowKey<A>, counts: &Counts) {
         if self.flows.remove(key).is_some() {
             self.forget_peer_flow(key.peer);
             counts.release_flows(1);
