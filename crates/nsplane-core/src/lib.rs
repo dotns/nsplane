@@ -45,8 +45,8 @@ pub use nsplane_noise::noise::ExpiryCause;
 pub use nsplane_noise::{noise, x25519};
 pub use nsplane_packet::PacketBuf;
 pub use nsplane_packet::{Ecn, Path, PeerId, TransportId};
-pub use policy::{MessageKind, PathPolicy, Roam, StandardRoaming};
+pub use policy::{HandshakeEgress, HandshakeReply, MessageKind, PathPolicy, Roam, StandardRoaming};
 pub use types::{
-    AllowedIp, ConfigChange, CoreConfig, Event, InboundDestinations, Input, LocalIdentityId,
-    LocalIdentityInfo, Output, PeerConfig, PeerStats, TrackedOutcome,
+    AllowedIp, ConfigChange, CoreConfig, Event, HandshakeRearm, InboundDestinations, Input,
+    LocalIdentityId, LocalIdentityInfo, Output, PeerConfig, PeerStats, TrackedOutcome,
 };

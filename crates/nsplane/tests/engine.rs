@@ -8,6 +8,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -19,10 +20,11 @@ use nsplane::{
     AllowedIp, BuildError, ChannelSink, ChannelSource, ChannelTransport, DROP_NO_TRANSPORT,
     DROP_SINK_CLOSED, DROP_SINK_ERROR, DROP_SINK_FULL, DROP_TRANSMIT_FULL, DROP_TRANSPORT_REMOVED,
     DROP_TRANSPORT_SEND_ERROR, Ecn, Engine, EngineBuilder, EngineError, EngineHandle, Event,
-    PacketBuf, PacketSink, PacketSource, Path, Peer, PeerId, SwapSink, Transport, TransportError,
-    TransportId,
+    HandshakeEgress, HandshakeRearm, HandshakeReply, PacketBuf, PacketSink, PacketSource, Path,
+    PathPolicy, Peer, PeerId, SwapSink, Transport, TransportError, TransportId,
 };
 use nsplane_core::noise::{Tunn, TunnResult};
+use nsplane_core::{MessageKind, Roam};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::{Instant, sleep, timeout};
 
@@ -453,6 +455,152 @@ async fn forced_handshake_completes() {
         Event::HandshakeCompleted { peer, .. } => assert_eq!(peer, to_b),
         event => panic!("unexpected {event:?}"),
     }
+}
+
+struct TaggedHandshakePolicy(HandshakeEgress);
+
+impl PathPolicy for TaggedHandshakePolicy {
+    fn select(&self, _peer: PeerId, _kind: MessageKind) -> Option<Path> {
+        None
+    }
+
+    fn on_authenticated(&self, _peer: PeerId, _from: &Path, _kind: MessageKind) -> Roam {
+        Roam::Keep
+    }
+
+    fn handshake_reply(
+        &self,
+        _peer: PeerId,
+        _from: &Path,
+        ingress_tag: Option<std::num::NonZeroU64>,
+    ) -> HandshakeReply {
+        assert_eq!(ingress_tag, std::num::NonZeroU64::new(7));
+        HandshakeReply::Send(self.0)
+    }
+}
+
+type Datagram = (Path, PacketBuf);
+
+struct HandshakeTransport {
+    ingress: tokio::sync::Mutex<mpsc::UnboundedReceiver<Datagram>>,
+    egress: mpsc::Sender<Datagram>,
+}
+
+impl Transport for HandshakeTransport {
+    fn id(&self) -> TransportId {
+        TransportId::new(1)
+    }
+
+    async fn recv(&self, _buf: &mut PacketBuf) -> io::Result<(usize, Path)> {
+        panic!("expected batch receive");
+    }
+
+    async fn recv_batch(
+        &self,
+        _buf: &mut PacketBuf,
+        datagrams: &mut VecDeque<Datagram>,
+    ) -> io::Result<()> {
+        let datagram = self
+            .ingress
+            .lock()
+            .await
+            .recv()
+            .await
+            .ok_or(io::ErrorKind::BrokenPipe)?;
+        datagrams.push_back(datagram);
+        Ok(())
+    }
+
+    async fn send(&self, _datagram: &[u8], _to: &Path) -> io::Result<()> {
+        panic!("expected batch send");
+    }
+
+    async fn send_batch(
+        &self,
+        datagrams: &[Datagram],
+        sent: &mut usize,
+        _failed: &mut usize,
+    ) -> io::Result<()> {
+        while let Some(datagram) = datagrams.get(*sent) {
+            self.egress.send(datagram.clone()).await.unwrap();
+            *sent += 1;
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn first_contact_handshake_tags_reach_transport_admission() {
+    let (send, ingress) = mpsc::unbounded_channel();
+    let (egress, mut recv) = mpsc::channel(8);
+    let transport = HandshakeTransport {
+        ingress: tokio::sync::Mutex::new(ingress),
+        egress,
+    };
+    let path = Path {
+        transport: transport.id(),
+        addr: addr_b(),
+        ecn: Ecn::NotEct,
+    };
+    let reply_egress = HandshakeEgress {
+        path,
+        tag: std::num::NonZeroU64::new(8),
+    };
+    let rearm_egress = HandshakeEgress {
+        path,
+        tag: std::num::NonZeroU64::new(9),
+    };
+    let (source, _local, _mtu) = ChannelSource::new(1, 1420);
+    let (sink, _delivered) = ChannelSink::new(1);
+    let engine = EngineBuilder::new(source, sink)
+        .transport(transport)
+        .private_key(secret(1))
+        .policy(Box::new(TaggedHandshakePolicy(reply_egress)))
+        .crypto_workers(1)
+        .build()
+        .unwrap();
+    let handle = engine.handle();
+    let mut peer = Peer::new(PublicKey::from(&secret(2)));
+    peer.path = Some(path);
+    handle.add_or_update_peer(peer).await.unwrap();
+    let id = handle
+        .peer_id(PublicKey::from(&secret(2)))
+        .await
+        .unwrap()
+        .unwrap();
+
+    handle.force_handshake_on(id, path).await.unwrap();
+    let (_, init) = timeout(WAIT, recv.recv()).await.unwrap().unwrap();
+    assert_eq!(init.tag(), None);
+    let confirmed = Instant::now().into_std();
+    assert_eq!(
+        handle
+            .rearm_handshake_on(id, confirmed, rearm_egress)
+            .await
+            .unwrap(),
+        HandshakeRearm::Initiated,
+    );
+    let (sent_to, init) = timeout(WAIT, recv.recv()).await.unwrap().unwrap();
+    assert_eq!(sent_to, path);
+    assert!(matches!(
+        Tunn::parse_incoming_packet(init.as_packet()),
+        Ok(nsplane_core::noise::Packet::HandshakeInit(_))
+    ));
+    assert_eq!(init.tag(), rearm_egress.tag);
+    assert!(!init.is_tracked());
+
+    let mut incoming = PacketBuf::from_packet(&initiation(secret(2), PublicKey::from(&secret(1))));
+    incoming.set_tag(std::num::NonZeroU64::new(7));
+    send.send((path, incoming)).unwrap();
+    let (sent_to, response) = timeout(WAIT, recv.recv()).await.unwrap().unwrap();
+    assert_eq!(sent_to, path);
+    assert!(matches!(
+        Tunn::parse_incoming_packet(response.as_packet()),
+        Ok(nsplane_core::noise::Packet::HandshakeResponse(_))
+    ));
+    assert_eq!(response.tag(), reply_egress.tag);
+    assert!(!response.is_tracked());
+    handle.shutdown().await.unwrap();
 }
 
 #[tokio::test]

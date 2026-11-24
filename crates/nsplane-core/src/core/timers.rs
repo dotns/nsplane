@@ -8,13 +8,13 @@ use std::time::Instant;
 
 use nsplane_noise::noise::errors::WireGuardError;
 use nsplane_noise::noise::{Tunn, TunnResult};
-use nsplane_packet::{Ecn, HEADROOM, Path, PeerId};
+use nsplane_packet::{HEADROOM, Path, PeerId};
 
-use super::send::{Fixed, transmit};
+use super::send::transmit;
 use super::{BUF_SIZE, Core, RATE_LIMITER_RESET, TICK, handshakes_completed, message_kind};
-use crate::policy::{MessageKind, PathPolicy};
+use crate::policy::{HandshakeEgress, MessageKind};
 use crate::reasons;
-use crate::types::{Event, Output};
+use crate::types::{Event, HandshakeRearm, Output};
 
 impl Core {
     /// Runs the timers that are due at `now`: handshake retries, keepalives, session expiry,
@@ -66,6 +66,9 @@ impl Core {
                     let len = packet.len();
                     buf.set_len(len);
                     let kind = message_kind(buf.as_packet());
+                    if kind == MessageKind::HandshakeInit {
+                        peer.record_initiation(Some(now));
+                    }
                     let data = mem::replace(&mut buf, self.pool.get_len(BUF_SIZE));
                     transmit(
                         &mut self.outputs,
@@ -125,14 +128,57 @@ impl Core {
     /// the peer's path. Unknown peers are ignored.
     pub fn force_handshake_on(&mut self, peer: PeerId, path: Path, now: Instant) {
         self.start_schedule(now);
-        self.initiate(peer, Some(path));
+        self.initiate(peer, Some(HandshakeEgress { path, tag: None }));
     }
 
-    /// Formats a handshake initiation for `peer` and transmits it on `on`, or as the policy
-    /// selects.
-    fn initiate(&mut self, peer: PeerId, on: Option<Path>) {
+    /// Conditionally repeats a pending first contact on the supplied egress.
+    ///
+    /// `confirmed_at` and `now` use the core's monotonic clock. A contact starts with a
+    /// formatted initiation. The newest initiation's admission time must be strictly before
+    /// `confirmed_at`, the peer must lack a sending session and the contact may use this
+    /// command once. Ordinary retries and explicit initiations keep the budget and update
+    /// the time. A completed handshake, tunnel expiry, local key replacement or peer removal
+    /// ends the contact. The peer's stored path is unchanged.
+    pub fn rearm_handshake_on(
+        &mut self,
+        peer: PeerId,
+        confirmed_at: Instant,
+        egress: HandshakeEgress,
+        now: Instant,
+    ) -> HandshakeRearm {
         let Some(p) = self.peers.peer_mut(peer) else {
-            return;
+            return HandshakeRearm::UnknownPeer;
+        };
+        if p.has_session() {
+            return HandshakeRearm::SessionEstablished;
+        }
+        let Some(contact) = &p.pending_contact else {
+            return HandshakeRearm::NoPendingInitiation;
+        };
+        if contact.rearmed {
+            return HandshakeRearm::AlreadyRearmed;
+        }
+        if contact.latest >= confirmed_at {
+            return HandshakeRearm::Superseded;
+        }
+        self.start_schedule(now);
+        if !self.initiate(peer, Some(egress)) {
+            return HandshakeRearm::FormatFailed;
+        }
+        if let Some(contact) = self
+            .peers
+            .peer_mut(peer)
+            .and_then(|p| p.pending_contact.as_mut())
+        {
+            contact.rearmed = true;
+        }
+        HandshakeRearm::Initiated
+    }
+
+    /// Formats a handshake initiation for `peer` and queues it on the given or selected path.
+    fn initiate(&mut self, peer: PeerId, egress: Option<HandshakeEgress>) -> bool {
+        let Some(p) = self.peers.peer_mut(peer) else {
+            return false;
         };
 
         let mut buf = self.pool.get_len(BUF_SIZE);
@@ -143,30 +189,14 @@ impl Core {
             TunnResult::WriteToNetwork(packet) => {
                 let len = packet.len();
                 buf.set_len(len);
-                let fixed;
-                let policy: &dyn PathPolicy = match on {
-                    Some(path) => {
-                        fixed = Fixed(Path {
-                            ecn: Ecn::NotEct,
-                            ..path
-                        });
-                        &fixed
-                    }
-                    None => self.policy.as_ref(),
-                };
-                transmit(
-                    &mut self.outputs,
-                    &mut self.pool,
-                    policy,
-                    peer,
-                    p,
-                    MessageKind::HandshakeInit,
-                    buf,
-                );
+                p.record_initiation(self.now);
+                self.transmit(peer, MessageKind::HandshakeInit, buf, egress);
+                true
             }
             result => {
                 tracing::debug!(message = "Handshake initiation failed", ?result);
                 self.pool.put(buf);
+                false
             }
         }
     }

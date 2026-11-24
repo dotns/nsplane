@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
+use std::time::Instant;
 
 use nsplane_core::x25519::{PublicKey, StaticSecret};
 use nsplane_core::{
-    AllowedIp, ConfigChange, Event, InboundDestinations, LocalIdentityId, LocalIdentityInfo,
-    PeerConfig, PeerStats,
+    AllowedIp, ConfigChange, Event, HandshakeEgress, HandshakeRearm, InboundDestinations,
+    LocalIdentityId, LocalIdentityInfo, PeerConfig, PeerStats,
 };
 use nsplane_packet::{PacketBuf, Path, PeerId, TransportId};
 use tokio::sync::mpsc::error::TrySendError;
@@ -401,6 +402,12 @@ pub(crate) enum Command {
     PublicKey(oneshot::Sender<Option<PublicKey>>),
     PrivateKey(oneshot::Sender<Option<StaticSecret>>),
     Inject(Injection, oneshot::Sender<()>),
+    RearmHandshake(
+        PeerId,
+        Instant,
+        HandshakeEgress,
+        oneshot::Sender<HandshakeRearm>,
+    ),
     AddTransport(NewTransport, oneshot::Sender<Result<(), TransportError>>),
     RemoveTransport(TransportId, oneshot::Sender<Result<(), TransportError>>),
     ReplaceTransport(NewTransport, oneshot::Sender<Result<(), TransportError>>),
@@ -815,6 +822,26 @@ impl EngineHandle {
     /// path (see `Core::force_handshake_on`); unknown peers are ignored.
     pub async fn force_handshake_on(&self, peer: PeerId, path: Path) -> Result<(), EngineError> {
         self.call(|tx| Command::Inject(Injection::HandshakeOn(peer, path), tx))
+            .await
+    }
+
+    /// Repeats a pending first-contact initiation once on the given egress, if the latest
+    /// initiation predates the monotonic confirmation time and the peer has no session.
+    ///
+    /// Capture `confirmed_at` at the confirmation event using the engine's monotonic clock,
+    /// normally [`Instant::now`]. Pass the peer ID of the same installation. See
+    /// [`nsplane_core::Core::rearm_handshake_on`] for the contact lifecycle. The tag is
+    /// carried to the transport. [`HandshakeRearm::Initiated`] means the core queued the
+    /// datagram. Transport admission and delivery happen separately.
+    ///
+    /// Once queued, the command may take effect even if the caller stops waiting.
+    pub async fn rearm_handshake_on(
+        &self,
+        peer: PeerId,
+        confirmed_at: Instant,
+        egress: HandshakeEgress,
+    ) -> Result<HandshakeRearm, EngineError> {
+        self.call(|tx| Command::RearmHandshake(peer, confirmed_at, egress, tx))
             .await
     }
 

@@ -75,3 +75,5 @@ Each plan is a single line linking to its detail file. All detailed information 
 - [ ] [**20261118-0340-udp-buffer-grant-visibility Make the granted UDP socket buffer size visible and reachable**](20261118-0340-udp-buffer-grant-visibility.md) `2026-11-18`
 
 - [ ] [**20261117-1556-cross-host-network-perf Performance tests across systems and networks**](20261117-1556-cross-host-network-perf.md) `2026-11-17`
+
+- [-] [**20261124-1607-first-contact-handshake Authorize and re-arm first-contact handshakes**](20261124-1607-first-contact-handshake.md) `2026-11-24`

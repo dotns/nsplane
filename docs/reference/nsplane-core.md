@@ -8,7 +8,7 @@ packet filter chain. It does no I/O and keeps no clock; `nsplane` drives it. Bui
 
 | Part | Entry points | Supporting types |
 |---|---|---|
-| main | `Core` (`handle_input`, `handle_datagrams` / `handle_locals`, the `_deferred` forms and `complete_job`, `handle_timeout` / `poll_timeout`, `poll_output`, `inject_inbound` / `inject_outbound` / `inject_outbound_on`, `receive_plaintext`, `force_handshake` / `force_handshake_on`, `route`, `data_path`, `is_remote_index`, `set_peer_pad_limit`, `set_plaintext_egress`, `peer_stats` / `all_peer_stats` / `peer_has_session` / `peer_path`, `unanswered_handshakes` / `total_unanswered_handshakes`, `recycle`, `add_local_identity` / `add_local_identity_on` / `remove_local_identity` / `local_identities`, `peer_id_in`, `set_local_sources`, `route_from`); traits `PathPolicy` (`select`, `on_authenticated`, `observe_every_message`) and `PacketFilter` (`inbound`, `inbound_from`, `outbound`) | `CoreConfig`, `Input`, `Output` (`Transmit`, `Deliver`, `Event`, `Plaintext`, `Tracked`; non-exhaustive), `TrackedOutcome`, `ConfigChange`, `PeerConfig`, `AllowedIp`, `PeerStats` (`new`; non-exhaustive), `Event` (non-exhaustive), `ExpiryCause` (`SessionAge`, `HandshakeTimeout`; non-exhaustive), `Verdict`, `Roam`, `MessageKind`, `StandardRoaming`, `CryptoJob`, `LocalIdentityId`, `LocalIdentityInfo`, `reasons` |
+| main | `Core` (`handle_input`, `handle_datagrams` / `handle_locals`, the `_deferred` forms and `complete_job`, `handle_timeout` / `poll_timeout`, `poll_output`, `inject_inbound` / `inject_outbound` / `inject_outbound_on`, `receive_plaintext`, `force_handshake` / `force_handshake_on` / `rearm_handshake_on`, `route`, `data_path`, `is_remote_index`, `set_peer_pad_limit`, `set_plaintext_egress`, `peer_stats` / `all_peer_stats` / `peer_has_session` / `peer_path`, `unanswered_handshakes` / `total_unanswered_handshakes`, `recycle`, `add_local_identity` / `add_local_identity_on` / `remove_local_identity` / `local_identities`, `peer_id_in`, `set_local_sources`, `route_from`); traits `PathPolicy` (`select`, `handshake_reply`, `on_authenticated`, `observe_every_message`) and `PacketFilter` (`inbound`, `inbound_from`, `outbound`) | `CoreConfig`, `Input`, `Output` (`Transmit`, `Deliver`, `Event`, `Plaintext`, `Tracked`; non-exhaustive), `TrackedOutcome`, `ConfigChange`, `PeerConfig`, `AllowedIp`, `PeerStats` (`new`; non-exhaustive), `Event` (non-exhaustive), `ExpiryCause` (`SessionAge`, `HandshakeTimeout`; non-exhaustive), `Verdict`, `Roam`, `MessageKind`, `HandshakeReply`, `HandshakeEgress`, `HandshakeRearm`, `StandardRoaming`, `CryptoJob`, `LocalIdentityId`, `LocalIdentityInfo`, `reasons` |
 
 ## Behavior
 
@@ -55,6 +55,21 @@ Hooks for a caller-driven path ladder, each unused by default:
 - `PacketFilter::inbound_from` is what the core calls for every decrypted datagram, with the
   path it arrived on; its default calls `inbound`. A probe responder overrides it to match a
   reply with the exact tuple it probed, or to answer on the path a request came from.
+- For an authenticated initiation that passes replay validation, `PathPolicy::handshake_reply`
+  sees its peer, arrival path and opaque ingress tag before roaming. `HandshakeReply::Default`
+  uses normal roaming and path selection. `Send(HandshakeEgress { path, tag })` uses the explicit
+  unmarked path and attaches the tag to the response buffer. Roaming remains the decision of
+  `on_authenticated`. `Refuse` drops and counts the initiation as `HANDSHAKE_REPLY_REFUSED`
+  before committing the replay timestamp or creating a responder session. Cookie challenges
+  and messages other than initiations follow their usual processing.
+- `rearm_handshake_on(peer, confirmed_at, egress, now)` checks the peer's current sending
+  session, latest formatted initiation and one-shot budget together. The confirmation must
+  strictly follow that initiation's admission time, including when a deferred local input
+  has formatted it but its job has yet to complete. A completed handshake, tunnel expiry,
+  replacement of the local key or removal of the peer clears the pending contact. Ordinary
+  retries and explicit force calls update the time and keep a consumed budget. An approved
+  re-arm sends the tag on an unmarked explicit path without adopting it.
+
 - `PathPolicy::observe_every_message` (read once when the core is built, `false` by default)
   makes the core call `on_authenticated` for every authenticated message, on the current path
   too, where the answer changes nothing; by default the core asks only about messages from

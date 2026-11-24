@@ -60,6 +60,12 @@ fn lock(tunnel: &Mutex<Tunn>) -> MutexGuard<'_, Tunn> {
     tunnel.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The newest formatted initiation and remaining budget for a pending contact.
+pub(crate) struct PendingContact {
+    pub(crate) latest: Instant,
+    pub(crate) rearmed: bool,
+}
+
 /// A peer of the core: its tunnel and current path. Allowed IPs live in the peer table.
 pub(crate) struct Peer {
     /// The associated tunnel struct.
@@ -97,6 +103,7 @@ pub(crate) struct Peer {
     handshakes: u64,
     /// Whether a handshake initiation was transmitted and no handshake completed since.
     initiation_outstanding: bool,
+    pub(crate) pending_contact: Option<PendingContact>,
     /// Handshake initiations transmitted to this peer that got no response.
     unanswered_handshakes: u64,
     /// Its routed local packets leave as plaintext instead of being sealed.
@@ -149,6 +156,7 @@ impl Peer {
             expirations: 0,
             handshakes,
             initiation_outstanding: false,
+            pending_contact: None,
             unanswered_handshakes: 0,
             plaintext_egress: false,
         }
@@ -288,6 +296,18 @@ impl Peer {
         completed
     }
 
+    /// Records the admission time of a formatted initiation, regardless of its route.
+    pub(crate) fn record_initiation(&mut self, now: Option<Instant>) {
+        if let Some(now) = now {
+            self.pending_contact
+                .get_or_insert(PendingContact {
+                    latest: now,
+                    rearmed: false,
+                })
+                .latest = now;
+        }
+    }
+
     /// Records a handshake initiation transmitted to this peer: the previous one, if still
     /// outstanding, got no response.
     pub(crate) const fn initiation_sent(&mut self) {
@@ -300,6 +320,7 @@ impl Peer {
     /// Records a completed handshake: the outstanding initiation, if any, was answered.
     pub(crate) const fn initiation_answered(&mut self) {
         self.initiation_outstanding = false;
+        self.pending_contact = None;
     }
 
     /// Records that the tunnel is expired for `cause`, on every timer tick while it is; returns
@@ -308,6 +329,7 @@ impl Peer {
     /// reported since the peer was added or since its last reported expiry).
     pub(crate) fn tunnel_expired(&mut self, cause: ExpiryCause) -> bool {
         self.initiation_abandoned();
+        self.pending_contact = None;
         let up = self.handshakes > self.handshakes_at_expiry;
         if mem::replace(&mut self.expired, true) || (!up && cause == ExpiryCause::SessionAge) {
             return false;

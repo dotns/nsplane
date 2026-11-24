@@ -604,7 +604,9 @@ impl Tunn {
         dst: &'a mut [u8],
     ) -> TunnResult<'a> {
         match packet {
-            Packet::HandshakeInit(p) => self.handle_handshake_init(&p, dst),
+            Packet::HandshakeInit(p) => {
+                return self.handle_verified_handshake_init(&p, dst, || true);
+            }
             Packet::HandshakeResponse(p) => self.handle_handshake_response(&p, dst),
             Packet::PacketCookieReply(p) => self.handle_cookie_reply(&p),
             Packet::PacketData(p) => self.handle_data(&p, dst),
@@ -612,17 +614,30 @@ impl Tunn {
         .unwrap_or_else(TunnResult::from)
     }
 
-    fn handle_handshake_init<'a>(
+    /// Handles an initiation that passed the caller's handshake gate.
+    ///
+    /// Calls `allow` once after authenticating the peer and checking its timestamp, but before
+    /// committing the timestamp or creating the response and its session. Returns
+    /// [`TunnResult::Done`] if the callback declines the initiation.
+    pub fn handle_verified_handshake_init<'a>(
         &mut self,
         p: &HandshakeInit<'_>,
         dst: &'a mut [u8],
-    ) -> Result<TunnResult<'a>, WireGuardError> {
+        allow: impl FnOnce() -> bool,
+    ) -> TunnResult<'a> {
         tracing::debug!(
             message = "Received handshake_initiation",
             remote_idx = p.sender_idx
         );
 
-        let (packet, session) = self.handshake.receive_handshake_initialization(p, dst)?;
+        let (packet, session) = match self
+            .handshake
+            .receive_handshake_initialization(p, dst, allow)
+        {
+            Ok(Some(response)) => response,
+            Ok(None) => return TunnResult::Done,
+            Err(error) => return TunnResult::Err(error),
+        };
 
         // Store new session in ring buffer
         let index = session.local_index();
@@ -634,7 +649,7 @@ impl Tunn {
 
         tracing::debug!(message = "Sending handshake_response", local_idx = index);
 
-        Ok(TunnResult::WriteToNetwork(packet))
+        TunnResult::WriteToNetwork(packet)
     }
 
     fn handle_handshake_response<'a>(
