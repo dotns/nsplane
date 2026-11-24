@@ -9,7 +9,7 @@ local-side graph primitives (pipes, pumps, splitters and sink wrappers). Builds 
 
 | Part | Entry points | Supporting types |
 |---|---|---|
-| main | `EngineBuilder` (`transport`, `private_key`, `policy`, `filter`, `fragmenter`, `transport_max_datagram`, `path_mtu_expiry`, `crypto_workers`, `queue_capacity`, `event_capacity`, `stats_interval`, `plaintext_ingress`, `plaintext_egress`, `tracked_sender`, `build`), `Engine` (`handle`, `wait`), `EngineHandle` (peers, keys, allowed IPs, PSK, keepalive, `set_path`, `set_transport_max_datagram`, `report_path_mtu`, `peer_mtu` / `peer_mtus`, `path_mtu_stats`, `add_transport` / `remove_transport` / `replace_transport`, `inject_inbound` / `inject_outbound` / `inject_outbound_on`, `force_handshake` / `force_handshake_on`, `suspend` / `resume`, `local_barrier`, `set_plaintext_egress`, `subscribe`, `peers` / `peer_stats` / `peer_has_session`, `unanswered_handshakes` / `total_unanswered_handshakes`, `drop_counters`, `queue_stats`, `fragment_stats`, `transport_stats`, `status`, `shutdown`, `add_local_identity` / `add_local_identity_on` / `remove_local_identity` / `local_identities`, `peer_id_in`, `set_local_sources`, `remove_peer_in`, `set_inbound_destinations_in` / `set_inbound_destination_source_in`); traits `PacketSource`, `PacketSink` (`send_batch_spent`), `Transport` (each with batch methods; `Transport::path_mtu_reports`), `DynTransport`; `LinkTransport` with the traits `LinkDialer`, `LinkSender`, `LinkReceiver` | `UdpTransport` (`with_side_channel`, `set_path_mtu_discovery`, `path_mtu_reports_dropped`), `SideSender` (`send_to`, `send_to_async`), `SideDatagram`, `SideStats`, `LinkConfig`, `LinkState`, `ChannelSource` (`pool`) / `ChannelSink` / `ChannelTransport`, `Splitter` (`new_map`, `stats`) / `SplitterStats`, `MergeSource` (`recycle`), `MapSink` (`with_after`) / `MapSource` / `MapVerdict`, `SwapSink` (`replace`, `dropped`), `AbortSink` / `SinkAbort` (`abort`, `is_aborted`), `pipe` / `PipeSink` (`alloc`, `recycle`) / `PipeSource` (`mtu_sender`), `pump` / `PumpStats`, `FragmentConfig` / `FragmentStats`, `EngineStatus`, `PathMtuReport`, `PeerMtus`, `PathMtuStats`, `TransportStats`, `QueueStats` / `QueueDepth`, `Peer`, `LocalIdentity`, `PlaintextIngress` (`send`, `try_send`) / `PlaintextRefused`, `PlaintextEgress` (`recv`, `try_recv`), `TrackedSender` (`send`, `try_send`) / `TrackedRefused`, `SendResults` (`recv`, `try_recv`) / `SendResult` / `SendOutcome`, `Event`, the `DROP_*` reasons, `EngineError`, `TransportError`, `BuildError`, `BoxFuture`; re-exports of the value types and `SharedPacketPool` |
+| main | `EngineBuilder` (`transport`, `private_key`, `policy`, `filter`, `fragmenter`, `transport_max_datagram`, `path_mtu_expiry`, `crypto_workers`, `queue_capacity`, `event_capacity`, `stats_interval`, `plaintext_ingress`, `plaintext_egress`, `tracked_sender`, `build`), `Engine` (`handle`, `wait`), `EngineHandle` (peers, keys, allowed IPs, PSK, keepalive, `set_path`, `set_transport_max_datagram`, `report_path_mtu`, `peer_mtu` / `peer_mtus`, `path_mtu_stats`, `add_transport` / `remove_transport` / `replace_transport`, `inject_inbound` / `inject_outbound` / `inject_outbound_on`, `force_handshake` / `force_handshake_on` / `rearm_handshake_on`, `suspend` / `resume`, `local_barrier`, `set_plaintext_egress`, `subscribe`, `peers` / `peer_stats` / `peer_has_session`, `unanswered_handshakes` / `total_unanswered_handshakes`, `drop_counters`, `queue_stats`, `fragment_stats`, `transport_stats`, `status`, `shutdown`, `add_local_identity` / `add_local_identity_on` / `remove_local_identity` / `local_identities`, `peer_id_in`, `set_local_sources`, `remove_peer_in`, `set_inbound_destinations_in` / `set_inbound_destination_source_in`); traits `PacketSource`, `PacketSink` (`send_batch_spent`), `Transport` (each with batch methods; `Transport::path_mtu_reports`), `DynTransport`; `LinkTransport` with the traits `LinkDialer`, `LinkSender`, `LinkReceiver` | `UdpTransport` (`with_side_channel`, `set_path_mtu_discovery`, `path_mtu_reports_dropped`), `SideSender` (`send_to`, `send_to_async`), `SideDatagram`, `SideStats`, `LinkConfig`, `LinkState`, `ChannelSource` (`pool`) / `ChannelSink` / `ChannelTransport`, `Splitter` (`new_map`, `stats`) / `SplitterStats`, `MergeSource` (`recycle`), `MapSink` (`with_after`) / `MapSource` / `MapVerdict`, `SwapSink` (`replace`, `dropped`), `AbortSink` / `SinkAbort` (`abort`, `is_aborted`), `pipe` / `PipeSink` (`alloc`, `recycle`) / `PipeSource` (`mtu_sender`), `pump` / `PumpStats`, `FragmentConfig` / `FragmentStats`, `EngineStatus`, `PathMtuReport`, `PeerMtus`, `PathMtuStats`, `TransportStats`, `QueueStats` / `QueueDepth`, `Peer`, `LocalIdentity`, `PlaintextIngress` (`send`, `try_send`) / `PlaintextRefused`, `PlaintextEgress` (`recv`, `try_recv`), `TrackedSender` (`send`, `try_send`) / `TrackedRefused`, `SendResults` (`recv`, `try_recv`) / `SendResult` / `SendOutcome`, `Event`, the `DROP_*` reasons, `EngineError`, `TransportError`, `BuildError`, `BoxFuture`; re-exports of the value types and `SharedPacketPool` |
 
 ## Behavior
 
@@ -880,3 +880,28 @@ reports `BrokenPipe` stops its task; the engine keeps running without it.
 - [nsplane-tun](nsplane-tun.md): TUN sources and sinks.
 - [Usage guide](../guide.md)
 - [Performance](../performance.md)
+
+## Tagged handshake egress
+
+A transport carrying ingress metadata attaches it to the datagram's `PacketBuf` in
+`Transport::recv_batch`. The default batch implementation copies bytes from the reusable
+receive buffer. A path policy can authorize a reply from that tag and return
+`HandshakeReply::Send(HandshakeEgress { path, tag })`.
+
+To re-arm a pending contact, save the confirmation's monotonic `Instant` and the installed
+`PeerId`, then call `EngineHandle::rearm_handshake_on(peer, confirmed_at, egress)`. Capture
+the event time with `tokio::time::Instant::now().into_std()` to match the engine clock. Use
+`HandshakeRearm::NoPendingInitiation` to distinguish a peer with no outstanding attempt and
+`HandshakeRearm::Superseded` when an attempt at or after the confirmation already exists.
+`HandshakeRearm::Initiated` reports a queued initiation. The transport handles send admission
+and any delivery results separately. See the [core reference](nsplane-core.md) for reset rules.
+
+For both tagged control messages, consume the tag from the actual buffer passed to
+`Transport::send_batch` or `Transport::try_send_batch`. The byte-oriented `send` adapter carries
+only the datagram bytes and path.
+
+`replace_transport` hands a still-queued buffer and its tag to the replacement using the
+same transport ID. Bind the permit to the datagram's peer and path and to the live
+transport or registration instance. Use a tag namespace shared across replacements, or
+encode the instance in the tag, so the replacement cannot resolve a queued tag as its own
+unrelated permit. Reject the datagram at admission if the binding is stale.

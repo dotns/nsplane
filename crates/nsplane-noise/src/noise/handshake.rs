@@ -611,7 +611,8 @@ impl Handshake {
         &mut self,
         packet: &HandshakeInit<'_>,
         dst: &'a mut [u8],
-    ) -> Result<(&'a mut [u8], Session), WireGuardError> {
+        allow: impl FnOnce() -> bool,
+    ) -> Result<Option<(&'a mut [u8], Session)>, WireGuardError> {
         // initiator.chaining_key = HASH(CONSTRUCTION)
         let mut chaining_key = Zeroizing::new(INITIAL_CHAIN_KEY);
         // initiator.hash = HASH(HASH(initiator.chaining_key || IDENTIFIER) || responder.static_public)
@@ -678,6 +679,9 @@ impl Handshake {
             // Possibly a replay
             return Err(WireGuardError::WrongTai64nTimestamp);
         }
+        if !allow() {
+            return Ok(None);
+        }
         self.last_handshake_timestamp = timestamp;
 
         // initiator.hash = HASH(initiator.hash || msg.encrypted_timestamp)
@@ -693,7 +697,7 @@ impl Handshake {
             },
         );
 
-        self.format_handshake_response(dst)
+        self.format_handshake_response(dst).map(Some)
     }
 
     pub(super) fn receive_handshake_response(
@@ -1159,7 +1163,7 @@ mod tests {
             ));
             let mut dst = [0u8; HANDSHAKE_RESP_SZ];
             assert!(matches!(
-                responder.receive_handshake_initialization(&forged.packet(), &mut dst),
+                responder.receive_handshake_initialization(&forged.packet(), &mut dst, || true),
                 Err(WireGuardError::InvalidPacket)
             ));
             assert!(!responder.is_in_progress());
@@ -1249,7 +1253,7 @@ mod tests {
             );
             let mut dst = [0u8; HANDSHAKE_RESP_SZ];
             assert!(matches!(
-                handshake.receive_handshake_initialization(&forged.packet(), &mut dst),
+                handshake.receive_handshake_initialization(&forged.packet(), &mut dst, || true),
                 Err(WireGuardError::WrongKey)
             ));
             assert!(!handshake.is_in_progress());
