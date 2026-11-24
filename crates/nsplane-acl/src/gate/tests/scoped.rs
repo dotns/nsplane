@@ -660,3 +660,79 @@ fn out_of_scope_has_stable_names() {
         "flow gate: out of scope"
     );
 }
+
+#[test]
+fn tcp_retirement_compares_the_exact_closed_inbound_flow() {
+    let a = open_scope6(GateMode::Enforce);
+    let scope = a.id.clone();
+    let mut b = a.clone();
+    b.id = "other".into();
+    b.bindings[0].peer = OTHER_PEER;
+    let (gate, clock) = manual_gate(policy(vec![a, b]));
+    let selection = ScopeSelection::one(scope.clone());
+    let syn = tcp6(REMOTE6, LOCAL6, 40_000, 443, 0x02);
+    let remote_fin = tcp6(REMOTE6, LOCAL6, 40_000, 443, 0x11);
+    let local_fin = tcp6(LOCAL6, REMOTE6, 443, 40_000, 0x11);
+    let tuple = nsplane_packet::IpPacket::parse(&syn)
+        .unwrap()
+        .five_tuple()
+        .unwrap();
+    let evaluate = || gate.evaluate_inbound_in_with_tcp_flow(PEER, &syn, &selection);
+    let retire = |id: &super::super::TcpFlowId| gate.retire_inbound_tcp(&scope, PEER, tuple, id);
+    let (opened, original) = evaluate();
+    assert_eq!(opened.decision, granted("in"));
+    let original = original.unwrap();
+    assert_eq!(
+        evaluate(),
+        (
+            scoped(valid(), Some("scope-1"), Some("in"), 1),
+            Some(original.clone())
+        )
+    );
+    assert_eq!(gate.evaluate_outbound(PEER, &local_fin), valid());
+    assert!(!retire(&original));
+    assert_eq!(evaluate().0.decision, denied(GateReason::ReverseNewFlow));
+    assert_eq!(gate.evaluate_inbound(PEER, &remote_fin), valid());
+
+    advance(&clock, 19);
+    assert_eq!(evaluate().0.decision, denied(GateReason::ReverseNewFlow));
+    let fresh_syn = tcp6(REMOTE6, LOCAL6, 40_001, 443, 0x02);
+    assert_eq!(gate.evaluate_inbound(PEER, &fresh_syn), granted("in"));
+    let other = gate
+        .evaluate_inbound_in_with_tcp_flow(OTHER_PEER, &syn, &select("other"))
+        .1
+        .unwrap();
+    assert!(!gate.retire_inbound_tcp(&scope, OTHER_PEER, tuple, &original));
+    assert!(!gate.retire_inbound_tcp(&"other".into(), OTHER_PEER, tuple, &original));
+    assert!(!retire(&other));
+    let mut wrong_tuple = tuple;
+    wrong_tuple.src_port += 1;
+    assert!(!gate.retire_inbound_tcp(&scope, PEER, wrong_tuple, &original));
+    assert!(retire(&original));
+
+    let (reopened, replacement) = evaluate();
+    assert_eq!(reopened.decision, granted("in"));
+    let replacement = replacement.unwrap();
+    assert_ne!(original, replacement);
+    assert_eq!(gate.evaluate_inbound(PEER, &remote_fin), valid());
+    assert_eq!(gate.evaluate_outbound(PEER, &local_fin), valid());
+    assert!(
+        !retire(&original),
+        "a delayed receipt cannot retire the replacement"
+    );
+    assert_eq!(evaluate().0.decision, denied(GateReason::ReverseNewFlow));
+    assert!(retire(&replacement));
+
+    let reverse_syn = tcp6(LOCAL6, REMOTE6, 443, 40_000, 0x02);
+    assert_eq!(gate.evaluate_outbound(PEER, &reverse_syn), granted("out"));
+    assert_eq!(gate.evaluate_outbound(PEER, &local_fin), valid());
+    assert_eq!(gate.evaluate_inbound(PEER, &remote_fin), valid());
+    assert!(!retire(&replacement));
+    assert_eq!(
+        evaluate(),
+        (
+            scoped(denied(GateReason::ReverseNewFlow), Some("scope-1"), None, 1),
+            None
+        )
+    );
+}

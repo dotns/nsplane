@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use super::config::ScopeId;
 use super::state::FlowState;
-use super::{FlowGate, GateDecision, GateReason, PacketDirection};
+use super::{FlowGate, GateDecision, GateReason, PacketDirection, TcpFlowId};
 use crate::rules::RuleId;
 
 /// One scope, or a non-empty set of scopes, a scoped decision is valid for.
@@ -97,15 +97,20 @@ pub(super) struct Scoping<'a> {
     flow_rule: RefCell<Option<RuleId>>,
     /// The generation of the snapshot the decision was taken under.
     generation: Cell<u64>,
+    pub(super) tcp_flow: Option<&'a RefCell<Option<TcpFlowId>>>,
 }
 
 impl<'a> Scoping<'a> {
-    const fn new(selection: &'a ScopeSelection) -> Self {
+    const fn new(
+        selection: &'a ScopeSelection,
+        tcp_flow: Option<&'a RefCell<Option<TcpFlowId>>>,
+    ) -> Self {
         Self {
             selection,
             position: Cell::new(None),
             flow_rule: RefCell::new(None),
             generation: Cell::new(0),
+            tcp_flow,
         }
     }
 
@@ -113,6 +118,9 @@ impl<'a> Scoping<'a> {
     pub(super) fn reset(&self) {
         self.position.set(None);
         self.flow_rule.replace(None);
+        if let Some(tcp_flow) = self.tcp_flow {
+            tcp_flow.replace(None);
+        }
     }
 
     /// Whether `scope` is selected; if so it is the deciding scope.
@@ -171,7 +179,28 @@ impl FlowGate {
         packet: &[u8],
         selection: &ScopeSelection,
     ) -> ScopedDecision {
-        self.evaluate_in(PacketDirection::Inbound, peer, packet, selection)
+        self.evaluate_in(PacketDirection::Inbound, peer, packet, selection, None)
+    }
+
+    /// Evaluate as in [`Self::evaluate_inbound_in`], also capturing the
+    /// exact authorization of an enforced, unfragmented initial TCP SYN.
+    /// An allowed retransmission of that SYN reports the same identity.
+    #[must_use]
+    pub fn evaluate_inbound_in_with_tcp_flow(
+        &self,
+        peer: PeerId,
+        packet: &[u8],
+        selection: &ScopeSelection,
+    ) -> (ScopedDecision, Option<TcpFlowId>) {
+        let tcp_flow = RefCell::new(None);
+        let decision = self.evaluate_in(
+            PacketDirection::Inbound,
+            peer,
+            packet,
+            selection,
+            Some(&tcp_flow),
+        );
+        (decision, tcp_flow.into_inner())
     }
 
     /// Evaluate a packet to be sent to `peer` for `selection`, like
@@ -183,7 +212,7 @@ impl FlowGate {
         packet: &[u8],
         selection: &ScopeSelection,
     ) -> ScopedDecision {
-        self.evaluate_in(PacketDirection::Outbound, peer, packet, selection)
+        self.evaluate_in(PacketDirection::Outbound, peer, packet, selection, None)
     }
 
     /// Evaluate, count and report one packet for `selection`. A packet of
@@ -194,8 +223,9 @@ impl FlowGate {
         peer: PeerId,
         packet: &[u8],
         selection: &ScopeSelection,
+        tcp_flow: Option<&RefCell<Option<TcpFlowId>>>,
     ) -> ScopedDecision {
-        let scoping = Scoping::new(selection);
+        let scoping = Scoping::new(selection, tcp_flow);
         let decision = if matches!(packet.first().map(|byte| byte >> 4), Some(4 | 6)) {
             self.evaluate_with(direction, peer, packet, OnceCell::new(), Some(&scoping))
         } else {
