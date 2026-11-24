@@ -171,3 +171,5 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261118-2040-windows-tun-bench-row A TUN throughput row on Windows**](20261118-2040-windows-tun-bench-row.md) `P3`
 
 - [x] [**20261124-1607-first-contact-handshake Authorize and re-arm first-contact handshakes**](20261124-1607-first-contact-handshake.md) `P1`
+
+- [-] [**20261124-1634-handshake-format-order Order handshake re-arms by successful formatting**](20261124-1634-handshake-format-order.md) `P1`

@@ -647,6 +647,10 @@ impl fmt::Debug for CoreConfig {
 }
 
 /// Result of a conditional first-contact handshake re-arm.
+///
+/// Checks run in this order: [`Self::UnknownPeer`], [`Self::SessionEstablished`],
+/// [`Self::NoPendingInitiation`], [`Self::Superseded`], [`Self::AlreadyRearmed`].
+/// If none applies, formatting yields [`Self::Initiated`] or [`Self::FormatFailed`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HandshakeRearm {

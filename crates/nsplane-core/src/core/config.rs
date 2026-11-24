@@ -152,7 +152,10 @@ impl Core {
 
     /// The statistics of `peer`, stored as `p`, with its `allowed_ips`.
     fn stats_of(&self, peer: PeerId, p: &Peer, allowed_ips: Vec<AllowedIp>) -> PeerStats {
-        let last_handshake = self.now.and_then(|now| p.time_since_last_handshake(now));
+        let last_handshake = self
+            .clock
+            .supplied
+            .and_then(|now| p.time_since_last_handshake(now));
         PeerStats {
             peer,
             public_key: *p.public_key(),

@@ -13,7 +13,7 @@ use nsplane_noise::noise::{DATA_HEADER_SZ, Tunn, TunnResult};
 use nsplane_packet::{Ecn, HEADROOM, PacketBuf, PacketPool, Path, PeerId, TAILROOM};
 
 use super::route_cache::Lookups;
-use super::{BUF_SIZE, Core, HANDSHAKE_INIT_SZ, message_kind};
+use super::{BUF_SIZE, Clock, Core, HANDSHAKE_INIT_SZ, message_kind};
 use crate::filter::Verdict;
 use crate::job::{self, CryptoJob, Outcome};
 use crate::peer::Peer;
@@ -131,7 +131,7 @@ impl Core {
             return self.pool.put(packet);
         };
         let outcome = job::seal(&mut p.tunnel_mut(), &mut packet, len);
-        record_sealed_initiation(p, self.now, &packet, &outcome);
+        record_sealed_initiation(p, self.clock, &packet, &outcome);
         let path = Path {
             ecn: Ecn::NotEct,
             ..path
@@ -163,7 +163,7 @@ impl Core {
             return self.pool.put(packet);
         };
         let outcome = job::seal(&mut peer.tunnel_mut(), &mut packet, len);
-        record_sealed_initiation(peer, self.now, &packet, &outcome);
+        record_sealed_initiation(peer, self.clock, &packet, &outcome);
         sealed(
             &mut self.outputs,
             &mut self.pool,
@@ -191,7 +191,7 @@ impl Core {
         };
         let job = CryptoJob::seal(id, &mut peer.tunnel_mut(), packet, len);
         if let Some(outcome) = job.prepared_outcome() {
-            record_sealed_initiation(peer, self.now, &job.buf, outcome);
+            record_sealed_initiation(peer, self.clock, &job.buf, outcome);
         }
         Some(job)
     }
@@ -308,8 +308,8 @@ impl Core {
         match initiation {
             TunnResult::WriteToNetwork(initiation) => {
                 let len = initiation.len();
+                peer.record_initiation(self.clock.initiation_time());
                 buf.set_len(len);
-                peer.record_initiation(self.now);
                 transmit(
                     &mut self.outputs,
                     &mut self.pool,
@@ -359,13 +359,13 @@ impl Core {
             let TunnResult::WriteToNetwork(packet) = queued else {
                 return self.pool.put(buf);
             };
+            // Without a session the tunnel answers with a handshake initiation instead.
+            let kind = message_kind(packet);
+            if kind == MessageKind::HandshakeInit {
+                peer.record_initiation(self.clock.initiation_time());
+            }
             let len = packet.len();
             buf.set_len(len);
-            // Without a session the tunnel answers with a handshake initiation instead.
-            let kind = message_kind(buf.as_packet());
-            if kind == MessageKind::HandshakeInit {
-                peer.record_initiation(self.now);
-            }
             transmit(
                 &mut self.outputs,
                 &mut self.pool,
@@ -426,17 +426,12 @@ impl PathPolicy for Fixed {
 }
 
 /// Records an initiation formatted in the local packet's buffer.
-fn record_sealed_initiation(
-    peer: &mut Peer,
-    now: Option<Instant>,
-    buf: &PacketBuf,
-    outcome: &Outcome,
-) {
+fn record_sealed_initiation(peer: &mut Peer, clock: Clock, buf: &PacketBuf, outcome: &Outcome) {
     if matches!(outcome, Outcome::Sealed(HANDSHAKE_INIT_SZ))
         && let Some(datagram) = buf.as_packet().get(..HANDSHAKE_INIT_SZ)
         && message_kind(datagram) == MessageKind::HandshakeInit
     {
-        peer.record_initiation(now);
+        peer.record_initiation(clock.initiation_time());
     }
 }
 
