@@ -690,3 +690,131 @@ async fn results_follow_the_engine_after_a_second_sender_replaces_the_first() {
     assert_eq!(first_results.recv().await, None);
     second.send(tagged(IP_B, 1)).await.unwrap();
 }
+
+fn explicit_path(local: &support::Node, remote: &support::Node) -> Path {
+    Path {
+        transport: local.transport,
+        addr: remote.addr,
+        ecn: Ecn::NotEct,
+    }
+}
+
+#[tokio::test]
+async fn explicit_path_refuses_no_session_even_if_legacy_inject_acknowledges() {
+    let (a, mut b, _) = pair(Setup::default()).await;
+    let peer = a.peer_of(&b).await;
+    let path = explicit_path(&a, &b);
+    a.handle
+        .inject_outbound_on(peer, path, tagged(IP_B, 12))
+        .await
+        .unwrap();
+    let disposition = a
+        .handle
+        .inject_outbound_on_with_receipt(peer, path, tagged(IP_B, 13))
+        .await
+        .unwrap()
+        .outcome()
+        .await
+        .unwrap();
+    assert_eq!(
+        disposition,
+        nsplane::ExplicitPathDisposition::Refused {
+            reason: reasons::NO_SESSION
+        }
+    );
+    b.expect_no_delivery().await;
+}
+
+#[tokio::test]
+async fn explicit_path_reports_output_refusal_after_sealing() {
+    let (a, mut b, _) = connected(Setup::default()).await;
+    let peer = a.peer_of(&b).await;
+    let path = Path {
+        transport: TransportId::new(99),
+        ..explicit_path(&a, &b)
+    };
+    let disposition = a
+        .handle
+        .inject_outbound_on_with_receipt(peer, path, tagged(IP_B, 13))
+        .await
+        .unwrap()
+        .outcome()
+        .await
+        .unwrap();
+    assert_eq!(
+        disposition,
+        nsplane::ExplicitPathDisposition::Refused {
+            reason: DROP_NO_TRANSPORT
+        }
+    );
+    b.expect_no_delivery().await;
+}
+
+struct ReceiveSession(Arc<Mutex<Option<u32>>>);
+impl PacketFilter for ReceiveSession {
+    fn inbound(&self, _peer: PeerId, _packet: &mut PacketBuf) -> Verdict {
+        Verdict::Accept
+    }
+    fn inbound_from_session(
+        &self,
+        _peer: PeerId,
+        _from: &Path,
+        receiver_index: u32,
+        _packet: &mut PacketBuf,
+    ) -> Verdict {
+        *self.0.lock().unwrap() = Some(receiver_index);
+        Verdict::Accept
+    }
+    fn outbound(&self, _peer: PeerId, _packet: &mut PacketBuf) -> Verdict {
+        Verdict::Accept
+    }
+}
+
+#[tokio::test]
+async fn explicit_path_reports_acceptance_time_and_matching_receive_session() {
+    for workers in [0, 2] {
+        let observed = Arc::new(Mutex::new(None));
+        let (mut a, mut b, script) = connected(Setup {
+            workers,
+            filters: vec![Box::new(ReceiveSession(Arc::clone(&observed)))],
+            ..Setup::default()
+        })
+        .await;
+        let peer = a.peer_of(&b).await;
+        let path = explicit_path(&a, &b);
+        script.hold();
+        let handle = a.handle.clone();
+        let receipt = timeout(
+            WAIT,
+            handle.inject_outbound_on_with_receipt(peer, path, tagged(IP_B, 14)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let mut result = tokio::spawn(receipt.outcome());
+        assert!(timeout(QUIET, &mut result).await.is_err());
+        let released = tokio::time::Instant::now().into_std();
+        script.release();
+        let disposition = timeout(WAIT, result).await.unwrap().unwrap().unwrap();
+        let nsplane::ExplicitPathDisposition::Accepted {
+            at, receiver_index, ..
+        } = disposition
+        else {
+            panic!("unexpected disposition {disposition:?}");
+        };
+        assert!(at >= released);
+        b.expect_delivery().await;
+        let peer = b.peer_of(&a).await;
+        b.handle
+            .inject_outbound_on(
+                peer,
+                explicit_path(&b, &a),
+                PacketBuf::from_packet(&ipv4(IP_B, IP_A, b"reply")),
+            )
+            .await
+            .unwrap();
+        a.expect_delivery().await;
+        assert_eq!(*observed.lock().unwrap(), Some(receiver_index));
+        a.no_result().await;
+    }
+}

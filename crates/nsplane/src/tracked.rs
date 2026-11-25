@@ -8,10 +8,11 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
+use std::time::Instant;
 
 use nsplane_core::reasons;
 use nsplane_packet::{PacketBuf, PeerId};
-use tokio::sync::{Notify, Semaphore, TryAcquireError, mpsc};
+use tokio::sync::{Notify, Semaphore, TryAcquireError, mpsc, oneshot};
 
 /// What became of a tracked packet; see [`SendResult`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,47 @@ pub struct SendResult {
     /// Sent, or not sent and why.
     pub outcome: SendOutcome,
 }
+
+/// The disposition of one explicit-path injection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExplicitPathDisposition {
+    /// The datagram was accepted by the transport.
+    Accepted {
+        /// When the transport accepted it, on the engine's monotonic clock.
+        at: Instant,
+        /// The local receiver index of the WireGuard session that sealed it.
+        receiver_index: u32,
+    },
+    /// The engine or transport rejected the packet locally.
+    Refused {
+        /// A core or engine drop reason.
+        reason: &'static str,
+    },
+}
+
+/// The transport result of an explicit-path command the owner has processed.
+#[derive(Debug)]
+pub struct ExplicitPathReceipt(pub(crate) oneshot::Receiver<ExplicitPathDisposition>);
+
+impl ExplicitPathReceipt {
+    /// Waits for transport acceptance or a local refusal.
+    ///
+    /// # Errors
+    ///
+    /// The engine stopped without a result.
+    pub async fn outcome(self) -> Result<ExplicitPathDisposition, crate::EngineError> {
+        self.0.await.map_err(|_| crate::EngineError)
+    }
+}
+
+#[derive(Debug)]
+struct PendingExplicitPath {
+    receiver_index: u32,
+    reply: oneshot::Sender<ExplicitPathDisposition>,
+}
+
+const EXPLICIT_RECEIPTS_FULL: &str = "explicit path receipts full";
 
 /// Why [`TrackedSender`] refused a packet, with the packet (its receipt marker cleared).
 #[derive(Debug)]
@@ -210,6 +252,8 @@ struct State {
     outstanding: HashMap<NonZeroU64, Option<(PeerId, usize)>>,
     /// Results not received yet.
     results: VecDeque<SendResult>,
+    explicit: HashMap<NonZeroU64, PendingExplicitPath>,
+    next_explicit: NonZeroU64,
     /// The engine stopped, or was never built: nothing more is accepted.
     stopped: bool,
     /// [`SendResults`] exists.
@@ -226,6 +270,8 @@ impl Receipts {
             state: Mutex::new(State {
                 outstanding: HashMap::new(),
                 results: VecDeque::new(),
+                explicit: HashMap::new(),
+                next_explicit: NonZeroU64::MAX,
                 stopped: false,
                 receiver: true,
                 queue,
@@ -267,6 +313,9 @@ impl Receipts {
         if state.stopped {
             return Err(TrackedRefused::Stopped(refused(packet)));
         }
+        if state.explicit.contains_key(&tag) {
+            return Err(TrackedRefused::Duplicate(refused(packet)));
+        }
         let Entry::Vacant(entry) = state.outstanding.entry(tag) else {
             return Err(TrackedRefused::Duplicate(refused(packet)));
         };
@@ -279,6 +328,45 @@ impl Receipts {
         // Counted in queue order, under the lock.
         self.accepted.fetch_add(1, Ordering::Release);
         Ok(())
+    }
+
+    /// Reserves a receipt before explicit injection and assigns a tag that does not
+    /// overlap an outstanding packet from either entry.
+    pub(crate) fn begin_explicit(
+        &self,
+        receiver_index: u32,
+        reply: oneshot::Sender<ExplicitPathDisposition>,
+    ) -> Option<NonZeroU64> {
+        let Ok(permit) = self.permits.try_acquire() else {
+            let _ = reply.send(ExplicitPathDisposition::Refused {
+                reason: EXPLICIT_RECEIPTS_FULL,
+            });
+            return None;
+        };
+        let mut state = self.lock();
+        if state.stopped {
+            let _ = reply.send(ExplicitPathDisposition::Refused {
+                reason: reasons::ENGINE_STOPPED,
+            });
+            return None;
+        }
+        let tag = loop {
+            let tag = state.next_explicit;
+            state.next_explicit = NonZeroU64::new(tag.get() - 1).unwrap_or(NonZeroU64::MAX);
+            if !state.outstanding.contains_key(&tag) && !state.explicit.contains_key(&tag) {
+                break tag;
+            }
+        };
+        state.explicit.insert(
+            tag,
+            PendingExplicitPath {
+                receiver_index,
+                reply,
+            },
+        );
+        permit.forget();
+        drop(state);
+        Some(tag)
     }
 
     /// The packets accepted so far.
@@ -298,7 +386,13 @@ impl Receipts {
     /// Reports the packet with `tag` as not sent for `reason`.
     pub(crate) fn not_sent(&self, tag: NonZeroU64, reason: &'static str) {
         let mut state = self.lock();
-        if state.outstanding.remove(&tag).is_some() {
+        if let Some(receipt) = state.explicit.remove(&tag) {
+            drop(state);
+            self.permits.add_permits(1);
+            let _ = receipt
+                .reply
+                .send(ExplicitPathDisposition::Refused { reason });
+        } else if state.outstanding.remove(&tag).is_some() {
             self.post(&mut state, tag, SendOutcome::NotSent { reason });
         }
     }
@@ -308,7 +402,21 @@ impl Receipts {
         let Some(tag) = data.tag() else {
             return;
         };
+        let at = tokio::time::Instant::now().into_std();
         let mut state = self.lock();
+        if let Some(receipt) = state.explicit.remove(&tag) {
+            drop(state);
+            self.permits.add_permits(1);
+            let disposition = failure.map_or(
+                ExplicitPathDisposition::Accepted {
+                    at,
+                    receiver_index: receipt.receiver_index,
+                },
+                |reason| ExplicitPathDisposition::Refused { reason },
+            );
+            let _ = receipt.reply.send(disposition);
+            return;
+        }
         let Some(sealed) = state.outstanding.remove(&tag) else {
             return;
         };
@@ -333,8 +441,14 @@ impl Receipts {
             let reason = reasons::ENGINE_STOPPED;
             self.post(&mut state, tag, SendOutcome::NotSent { reason });
         }
+        let explicit = std::mem::take(&mut state.explicit);
         drop(state);
         self.permits.close();
+        for receipt in explicit.into_values() {
+            let _ = receipt.reply.send(ExplicitPathDisposition::Refused {
+                reason: reasons::ENGINE_STOPPED,
+            });
+        }
         self.ready.notify_one();
     }
 

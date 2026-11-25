@@ -17,7 +17,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::engine::{NewTransport, SourceTaken};
 use crate::fragment::FragmentStats;
-use crate::tracked::Receipts;
+use crate::tracked::{ExplicitPathDisposition, ExplicitPathReceipt, Receipts};
 use crate::transport::{PathMtuReport, Transport};
 
 /// The description of a peer for [`EngineHandle::add_or_update_peer`].
@@ -402,6 +402,13 @@ pub(crate) enum Command {
     PublicKey(oneshot::Sender<Option<PublicKey>>),
     PrivateKey(oneshot::Sender<Option<StaticSecret>>),
     Inject(Injection, oneshot::Sender<()>),
+    InjectOnWithResult(
+        PeerId,
+        Path,
+        PacketBuf,
+        oneshot::Sender<ExplicitPathDisposition>,
+        oneshot::Sender<()>,
+    ),
     RearmHandshake(
         PeerId,
         Instant,
@@ -806,6 +813,29 @@ impl EngineHandle {
     ) -> Result<(), EngineError> {
         self.call(|tx| Command::Inject(Injection::OutboundOn(peer, path, packet), tx))
             .await
+    }
+
+    /// Like [`Self::inject_outbound_on`], returning a receipt for the explicit
+    /// transport. The owner finishes processing the command before returning,
+    /// so callers can release lifecycle locks before waiting for the outcome.
+    ///
+    /// Requires [`crate::EngineBuilder::tracked_sender`]. The packet uses one
+    /// receipt slot until the transport accepts it, or until it is refused
+    /// locally. The original tag and tracking marker are replaced.
+    ///
+    /// # Errors
+    ///
+    /// The engine stopped before it took the command.
+    pub async fn inject_outbound_on_with_receipt(
+        &self,
+        peer: PeerId,
+        path: Path,
+        packet: PacketBuf,
+    ) -> Result<ExplicitPathReceipt, EngineError> {
+        let (result, receiver) = oneshot::channel();
+        self.call(|ack| Command::InjectOnWithResult(peer, path, packet, result, ack))
+            .await?;
+        Ok(ExplicitPathReceipt(receiver))
     }
 
     /// Starts a handshake with `peer` now; a `path` becomes the peer's path first.
