@@ -83,6 +83,10 @@ pub trait PathPolicy: Send + Sync + 'static {
         HandshakeReply::Default
     }
 
+    /// A handshake completed. Runs on the core owner before its authenticated
+    /// path callback and before delivery of the completion event.
+    fn on_session_installed(&self, _peer: PeerId) {}
+
     /// Session-aware observation of authenticated transport data and keepalives.
     /// `receiver_index` identifies the local session that decrypted the datagram.
     fn on_authenticated_session(

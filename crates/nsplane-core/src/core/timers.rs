@@ -32,6 +32,7 @@ impl Core {
             if completed > 0 {
                 peer.expired = false;
                 peer.initiation_answered();
+                self.policy.on_session_installed(id);
                 handshakes_completed(&mut self.outputs, id, completed, None, None);
             }
             match result {
