@@ -691,7 +691,7 @@ async fn results_follow_the_engine_after_a_second_sender_replaces_the_first() {
     second.send(tagged(IP_B, 1)).await.unwrap();
 }
 
-fn explicit_path(local: &support::Node, remote: &support::Node) -> Path {
+const fn explicit_path(local: &support::Node, remote: &support::Node) -> Path {
     Path {
         transport: local.transport,
         addr: remote.addr,
