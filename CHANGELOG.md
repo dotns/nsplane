@@ -16,7 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reports transport acceptance with its monotonic instant and the local WireGuard receiver
   index, or a local refusal with its reason (no session, output refused). Receipts share the
   bounded tracked-packet capacity, release their slot when dropped, and use their own
-  identifier space.
+  identifier space. A transport permission or reachability failure returns a path refusal
+  with its failure instant and sealing session. Local buffer exhaustion uses the generic
+  transport send error.
 - nsplane-core: `PathPolicy::on_session_installed` runs on the core owner before the
   authenticated path callback of a completed handshake, and `on_authenticated_session`
   carries the receiver index of the session that decrypted a datagram. Both default to the

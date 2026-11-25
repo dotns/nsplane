@@ -4,6 +4,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::fmt;
+use std::io;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -57,11 +58,44 @@ pub enum ExplicitPathDisposition {
         /// The local receiver index of the WireGuard session that sealed it.
         receiver_index: u32,
     },
-    /// The engine or transport rejected the packet locally.
+    /// The transport returned a permission or network reachability error.
+    PathRefused {
+        /// When the transport returned the error, on the engine's monotonic clock.
+        at: Instant,
+        /// The local receiver index of the WireGuard session that sealed it.
+        receiver_index: u32,
+    },
+    /// The engine or transport rejected the packet locally for another reason.
     Refused {
         /// A core or engine drop reason.
         reason: &'static str,
     },
+}
+
+pub(crate) enum SendFailure {
+    Reason(&'static str),
+    PathRefused(Instant),
+}
+
+impl SendFailure {
+    pub(crate) fn from_transport(error: &io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::PermissionDenied
+            | io::ErrorKind::NetworkDown
+            | io::ErrorKind::NetworkUnreachable
+            | io::ErrorKind::HostUnreachable => {
+                Self::PathRefused(tokio::time::Instant::now().into_std())
+            }
+            _ => Self::Reason(reasons::TRANSPORT_SEND_ERROR),
+        }
+    }
+
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::Reason(reason) => reason,
+            Self::PathRefused(_) => reasons::TRANSPORT_SEND_ERROR,
+        }
+    }
 }
 
 /// The transport result of an explicit-path command the owner has processed.
@@ -446,7 +480,7 @@ impl Receipts {
     }
 
     /// Reports the tracked datagram `data` as sent, or as not sent for `failure`.
-    pub(crate) fn finish(&self, data: &PacketBuf, failure: Option<&'static str>) {
+    pub(crate) fn finish(&self, data: &PacketBuf, failure: Option<SendFailure>) {
         let Some(tag) = data.tag() else {
             return;
         };
@@ -458,7 +492,13 @@ impl Receipts {
                         at,
                         receiver_index: receipt.receiver_index,
                     },
-                    |reason| ExplicitPathDisposition::Refused { reason },
+                    |failure| match failure {
+                        SendFailure::PathRefused(at) => ExplicitPathDisposition::PathRefused {
+                            at,
+                            receiver_index: receipt.receiver_index,
+                        },
+                        SendFailure::Reason(reason) => ExplicitPathDisposition::Refused { reason },
+                    },
                 );
                 let _ = receipt.reply.send(disposition);
             }
@@ -470,7 +510,9 @@ impl Receipts {
         };
         let outcome = match (failure, sealed) {
             (None, Some((peer, bytes))) => SendOutcome::Sent { peer, bytes },
-            (Some(reason), _) => SendOutcome::NotSent { reason },
+            (Some(failure), _) => SendOutcome::NotSent {
+                reason: failure.reason(),
+            },
             // The core reports every tracked datagram sealed before it transmits it.
             (None, None) => SendOutcome::NotSent {
                 reason: reasons::ENCAPSULATE_ERROR,

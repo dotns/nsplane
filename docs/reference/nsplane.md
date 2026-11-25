@@ -194,6 +194,21 @@ one) and `false` unmarks it; the core's rule applies (see
 - A marked peer starts no handshake for data and still answers handshakes and starts them
   for inbound sealed traffic, so it moves between plaintext and sealed egress without a gap.
 
+### Explicit-path receipts
+
+`EngineHandle::inject_outbound_on_with_receipt` reports the disposition of an explicit
+send when a tracked sender is configured. An accepted send carries the acceptance instant
+and sealing session's local receiver index. A transport permission or network reachability
+failure returns `ExplicitPathDisposition::PathRefused` with the failure instant and the
+same session identity. Other failures return `Refused` with a drop reason. Local buffer
+exhaustion uses `DROP_TRANSPORT_SEND_ERROR`, as do the existing tracked-packet results and
+drop counters for transport send failures.
+
+A `PathRefused` names the operating-system result for that send, not a verdict on the
+remote path alone: a host-wide condition (network down, a default-deny output rule, a
+mobile background or data-saver restriction) refuses every path at once. Consumers that
+count refusals as path failures should compare paths before demoting one of them.
+
 ### Tracked packets
 
 `EngineBuilder::tracked_sender(capacity)` returns a `TrackedSender` and its `SendResults`.
