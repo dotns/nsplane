@@ -77,6 +77,9 @@ pub use pipe::{PipeSink, PipeSource, pipe};
 pub use pump::{PumpStats, pump};
 pub use splitter::{Splitter, SplitterStats};
 pub use swap::SwapSink;
-pub use tracked::{SendOutcome, SendResult, SendResults, TrackedRefused, TrackedSender};
+pub use tracked::{
+    ExplicitPathDisposition, ExplicitPathReceipt, SendOutcome, SendResult, SendResults,
+    TrackedRefused, TrackedSender,
+};
 pub use transport::{BoxFuture, DynTransport, PathMtuReport, Transport};
 pub use udp::{SideDatagram, SideSender, SideStats, UdpTransport};

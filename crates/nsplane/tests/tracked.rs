@@ -690,3 +690,310 @@ async fn results_follow_the_engine_after_a_second_sender_replaces_the_first() {
     assert_eq!(first_results.recv().await, None);
     second.send(tagged(IP_B, 1)).await.unwrap();
 }
+
+const fn explicit_path(local: &support::Node, remote: &support::Node) -> Path {
+    Path {
+        transport: local.transport,
+        addr: remote.addr,
+        ecn: Ecn::NotEct,
+    }
+}
+
+#[tokio::test]
+async fn explicit_path_refuses_no_session_even_if_legacy_inject_acknowledges() {
+    let (a, mut b, _) = pair(Setup::default()).await;
+    let peer = a.peer_of(&b).await;
+    let path = explicit_path(&a, &b);
+    a.handle
+        .inject_outbound_on(peer, path, tagged(IP_B, 12))
+        .await
+        .unwrap();
+    let disposition = a
+        .handle
+        .inject_outbound_on_with_receipt(peer, path, tagged(IP_B, 13))
+        .await
+        .unwrap()
+        .outcome()
+        .await
+        .unwrap();
+    assert_eq!(
+        disposition,
+        nsplane::ExplicitPathDisposition::Refused {
+            reason: reasons::NO_SESSION
+        }
+    );
+    b.expect_no_delivery().await;
+}
+
+#[tokio::test]
+async fn explicit_path_reports_output_refusal_after_sealing() {
+    let (a, mut b, _) = connected(Setup::default()).await;
+    let peer = a.peer_of(&b).await;
+    let path = Path {
+        transport: TransportId::new(99),
+        ..explicit_path(&a, &b)
+    };
+    let disposition = a
+        .handle
+        .inject_outbound_on_with_receipt(peer, path, tagged(IP_B, 13))
+        .await
+        .unwrap()
+        .outcome()
+        .await
+        .unwrap();
+    assert_eq!(
+        disposition,
+        nsplane::ExplicitPathDisposition::Refused {
+            reason: DROP_NO_TRANSPORT
+        }
+    );
+    b.expect_no_delivery().await;
+}
+
+struct ReceiveSession(Arc<Mutex<Option<u32>>>);
+impl PacketFilter for ReceiveSession {
+    fn inbound(&self, _peer: PeerId, _packet: &mut PacketBuf) -> Verdict {
+        Verdict::Accept
+    }
+    fn inbound_from_session(
+        &self,
+        _peer: PeerId,
+        _from: &Path,
+        receiver_index: u32,
+        _packet: &mut PacketBuf,
+    ) -> Verdict {
+        *self.0.lock().unwrap() = Some(receiver_index);
+        Verdict::Accept
+    }
+    fn outbound(&self, _peer: PeerId, _packet: &mut PacketBuf) -> Verdict {
+        Verdict::Accept
+    }
+}
+
+#[tokio::test]
+async fn explicit_path_reports_acceptance_time_and_matching_receive_session() {
+    for workers in [0, 2] {
+        let observed = Arc::new(Mutex::new(None));
+        let (mut a, mut b, script) = connected(Setup {
+            workers,
+            filters: vec![Box::new(ReceiveSession(Arc::clone(&observed)))],
+            ..Setup::default()
+        })
+        .await;
+        let peer = a.peer_of(&b).await;
+        let path = explicit_path(&a, &b);
+        script.hold();
+        let handle = a.handle.clone();
+        let receipt = timeout(
+            WAIT,
+            handle.inject_outbound_on_with_receipt(peer, path, tagged(IP_B, 14)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let mut result = tokio::spawn(receipt.outcome());
+        assert!(timeout(QUIET, &mut result).await.is_err());
+        let released = tokio::time::Instant::now().into_std();
+        script.release();
+        let disposition = timeout(WAIT, result).await.unwrap().unwrap().unwrap();
+        let nsplane::ExplicitPathDisposition::Accepted {
+            at, receiver_index, ..
+        } = disposition
+        else {
+            panic!("unexpected disposition {disposition:?}");
+        };
+        assert!(at >= released);
+        b.expect_delivery().await;
+        let peer = b.peer_of(&a).await;
+        b.handle
+            .inject_outbound_on(
+                peer,
+                explicit_path(&b, &a),
+                PacketBuf::from_packet(&ipv4(IP_B, IP_A, b"reply")),
+            )
+            .await
+            .unwrap();
+        a.expect_delivery().await;
+        assert_eq!(*observed.lock().unwrap(), Some(receiver_index));
+        a.no_result().await;
+    }
+}
+
+async fn independent_path(
+    a: &support::Node,
+    b: &support::Node,
+) -> (Path, nsplane::ChannelTransport) {
+    let transport = TransportId::new(91);
+    let (local, remote) =
+        nsplane::ChannelTransport::pair(4, (transport, a.addr), (TransportId::new(92), b.addr));
+    a.handle.add_transport(local).await.unwrap();
+    (
+        Path {
+            transport,
+            ..explicit_path(a, b)
+        },
+        remote,
+    )
+}
+
+async fn assert_accepted(a: &support::Node, peer: PeerId, path: Path) {
+    let receipt = a
+        .handle
+        .inject_outbound_on_with_receipt(peer, path, tagged(IP_B, 15))
+        .await
+        .unwrap();
+    assert!(matches!(
+        timeout(WAIT, receipt.outcome()).await.unwrap().unwrap(),
+        nsplane::ExplicitPathDisposition::Accepted { .. }
+    ));
+}
+
+#[tokio::test]
+async fn review2_abandoned_inject_does_not_reserve_capacity() {
+    let (a, b, script) = connected(Setup {
+        tracked: Some(1),
+        ..Setup::default()
+    })
+    .await;
+    let peer = a.peer_of(&b).await;
+    let (healthy, _remote) = independent_path(&a, &b).await;
+    script.hold();
+    let mut abandoned = Box::pin(a.handle.inject_outbound_on_with_receipt(
+        peer,
+        explicit_path(&a, &b),
+        tagged(IP_B, 14),
+    ));
+    std::future::poll_fn(|cx| {
+        assert!(abandoned.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    drop(abandoned);
+    assert_accepted(&a, peer, healthy).await;
+    script.release();
+}
+
+#[tokio::test]
+async fn review2_dropped_receipt_and_wait_release_capacity_on_a_stalled_transport() {
+    let (a, b, script) = connected(Setup {
+        tracked: Some(1),
+        ..Setup::default()
+    })
+    .await;
+    let peer = a.peer_of(&b).await;
+    let (healthy, _remote) = independent_path(&a, &b).await;
+    let stalled = explicit_path(&a, &b);
+    script.hold();
+    let closed = a
+        .handle
+        .inject_outbound_on_with_receipt(peer, stalled, tagged(IP_B, 14))
+        .await
+        .unwrap();
+    drop(closed);
+    assert_accepted(&a, peer, healthy).await;
+
+    let receipt = a
+        .handle
+        .inject_outbound_on_with_receipt(peer, stalled, tagged(IP_B, 16))
+        .await
+        .unwrap();
+    let mut waiting = Box::pin(receipt.outcome());
+    std::future::poll_fn(|cx| {
+        assert!(waiting.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    drop(waiting);
+    assert_accepted(&a, peer, healthy).await;
+    script.release();
+}
+
+#[tokio::test]
+async fn review2_legacy_tags_never_collide_with_explicit_receipt_ids() {
+    let (mut a, b, script) = connected(Setup {
+        tracked: Some(2),
+        ..Setup::default()
+    })
+    .await;
+    let peer = a.peer_of(&b).await;
+    script.hold();
+    let receipt = a
+        .handle
+        .inject_outbound_on_with_receipt(peer, explicit_path(&a, &b), tagged(IP_B, 14))
+        .await
+        .unwrap();
+    a.tracked
+        .as_ref()
+        .unwrap()
+        .try_send(tagged(IP_B, u64::MAX))
+        .unwrap();
+    script.release();
+    assert!(matches!(
+        receipt.outcome().await.unwrap(),
+        nsplane::ExplicitPathDisposition::Accepted { .. }
+    ));
+    assert_eq!(a.result().await.tag.get(), u64::MAX);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionObservation {
+    Installed,
+    Response,
+}
+
+struct ObserveInstallation(Arc<Mutex<Vec<SessionObservation>>>);
+impl PathPolicy for ObserveInstallation {
+    fn select(&self, _: PeerId, _: MessageKind) -> Option<Path> {
+        None
+    }
+
+    fn on_authenticated(&self, _: PeerId, _: &Path, kind: MessageKind) -> Roam {
+        if kind == MessageKind::HandshakeResponse {
+            self.0.lock().unwrap().push(SessionObservation::Response);
+        }
+        Roam::Adopt
+    }
+
+    fn on_session_installed(&self, _: PeerId) {
+        self.0.lock().unwrap().push(SessionObservation::Installed);
+    }
+
+    fn observe_every_message(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn review2_engine_orders_session_install_observation_and_owner_decision() {
+    let observations = Arc::new(Mutex::new(Vec::new()));
+    let (a, b, _) = connected(Setup {
+        policy: Some(Box::new(ObserveInstallation(Arc::clone(&observations)))),
+        ..Setup::default()
+    })
+    .await;
+    let peer = a.peer_of(&b).await;
+    let previous = a
+        .handle
+        .with_sending_sessions(move |session| session(peer))
+        .await
+        .unwrap()
+        .unwrap();
+    observations.lock().unwrap().clear();
+    a.handle.force_handshake(peer, None).await.unwrap();
+    eventually(|| async {
+        let observations = Arc::clone(&observations);
+        let (current, ordered) = a
+            .handle
+            .with_sending_sessions(move |session| {
+                (
+                    session(peer),
+                    *observations.lock().unwrap()
+                        == [SessionObservation::Installed, SessionObservation::Response],
+                )
+            })
+            .await
+            .unwrap();
+        ordered && current.is_some_and(|index| index != previous)
+    })
+    .await;
+}
