@@ -389,6 +389,12 @@ pub(crate) enum Injection {
     Inbound(PeerId, PacketBuf),
     Outbound(PacketBuf),
     OutboundOn(PeerId, Path, PacketBuf),
+    OutboundOnWithReceipt(
+        PeerId,
+        Path,
+        PacketBuf,
+        oneshot::Sender<ExplicitPathDisposition>,
+    ),
     Handshake(PeerId, Option<Path>),
     HandshakeOn(PeerId, Path),
 }
@@ -402,13 +408,6 @@ pub(crate) enum Command {
     PublicKey(oneshot::Sender<Option<PublicKey>>),
     PrivateKey(oneshot::Sender<Option<StaticSecret>>),
     Inject(Injection, oneshot::Sender<()>),
-    InjectOnWithResult(
-        PeerId,
-        Path,
-        PacketBuf,
-        oneshot::Sender<ExplicitPathDisposition>,
-        oneshot::Sender<()>,
-    ),
     RearmHandshake(
         PeerId,
         Instant,
@@ -833,8 +832,13 @@ impl EngineHandle {
         packet: PacketBuf,
     ) -> Result<ExplicitPathReceipt, EngineError> {
         let (result, receiver) = oneshot::channel();
-        self.call(|ack| Command::InjectOnWithResult(peer, path, packet, result, ack))
-            .await?;
+        self.call(|ack| {
+            Command::Inject(
+                Injection::OutboundOnWithReceipt(peer, path, packet, result),
+                ack,
+            )
+        })
+        .await?;
         Ok(ExplicitPathReceipt(receiver))
     }
 
