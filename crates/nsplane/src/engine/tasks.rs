@@ -16,8 +16,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::MAX_DATAGRAM;
 use super::queue::{BatchQueue, BatchSender};
 use super::transport::{Datagram, Recycle, SendErrors, Traffic, Unsent};
-use crate::events::{DROP_TRANSPORT_CLOSED, DROP_TRANSPORT_SEND_ERROR};
+use crate::events::DROP_TRANSPORT_CLOSED;
 use crate::io::{PacketSink, PacketSource};
+use crate::tracked::SendFailure;
 use crate::transport::{PathMtuReport, Transport};
 
 /// Waits while the engine is suspended; `false` once the engine is gone.
@@ -333,7 +334,7 @@ fn closed_with(queue: &mut BatchQueue<Datagram>, unsent: &[Datagram], traffic: &
     let mut queued = Vec::new();
     queue.take_all(&mut queued);
     for (_, data) in unsent.iter().chain(&queued) {
-        traffic.finish_tracked(data, Some(DROP_TRANSPORT_CLOSED));
+        traffic.finish_tracked(data, Some(SendFailure::Reason(DROP_TRANSPORT_CLOSED)));
     }
 }
 
@@ -368,8 +369,7 @@ pub(super) async fn transmit<T: Transport>(
             batch.push(next);
         }
         let mut sent = 0;
-        // Whether the call that was done with the last datagram done failed it.
-        let mut last_failed = false;
+        let mut failure = None;
         let mut closed = false;
         let outcome = unless_stopped(&mut stop, async {
             // `false` once the engine is gone or the transport is closed.
@@ -381,7 +381,7 @@ pub(super) async fn transmit<T: Transport>(
                 let mut failed = 0;
                 let Err(e) = transport.send_batch(&batch, &mut sent, &mut failed).await else {
                     sent = batch.len();
-                    last_failed = false;
+                    failure = None;
                     return true;
                 };
                 // The failed datagram is dropped, even if the transport did not count it or
@@ -390,7 +390,7 @@ pub(super) async fn transmit<T: Transport>(
                 // it), at least one and never more than the call was done with.
                 sent = sent.max(before + 1).min(batch.len());
                 traffic.failed(failed.clamp(1, sent - before));
-                last_failed = true;
+                failure = Some(SendFailure::from_transport(&e));
                 if e.kind() == io::ErrorKind::BrokenPipe {
                     tracing::debug!("Transport closed for sending");
                     closed = true;
@@ -408,7 +408,7 @@ pub(super) async fn transmit<T: Transport>(
         if done == batch.len()
             && let Some((_, last)) = batch.last()
         {
-            traffic.finish_tracked(last, last_failed.then_some(DROP_TRANSPORT_SEND_ERROR));
+            traffic.finish_tracked(last, failure);
         }
         if outcome == Some(false) {
             if closed {
