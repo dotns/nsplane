@@ -645,3 +645,27 @@ impl fmt::Debug for CoreConfig {
             .finish_non_exhaustive()
     }
 }
+
+/// Result of a conditional first-contact handshake re-arm.
+///
+/// Checks run in this order: [`Self::UnknownPeer`], [`Self::SessionEstablished`],
+/// [`Self::NoPendingInitiation`], [`Self::Superseded`], [`Self::AlreadyRearmed`].
+/// If none applies, formatting yields [`Self::Initiated`] or [`Self::FormatFailed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HandshakeRearm {
+    /// A tagged initiation was queued for the explicit egress.
+    Initiated,
+    /// The peer is no longer installed.
+    UnknownPeer,
+    /// The peer already has a sending session.
+    SessionEstablished,
+    /// There is no outstanding first contact.
+    NoPendingInitiation,
+    /// An initiation was formatted at or after the confirmation.
+    Superseded,
+    /// The current contact has already used its re-arm.
+    AlreadyRearmed,
+    /// The tunnel could not format a new initiation.
+    FormatFailed,
+}

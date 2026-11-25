@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
+use std::time::Instant;
 
 use nsplane_core::x25519::{PublicKey, StaticSecret};
 use nsplane_core::{
-    AllowedIp, ConfigChange, Event, InboundDestinations, LocalIdentityId, LocalIdentityInfo,
-    PeerConfig, PeerStats,
+    AllowedIp, ConfigChange, Event, HandshakeEgress, HandshakeRearm, InboundDestinations,
+    LocalIdentityId, LocalIdentityInfo, PeerConfig, PeerStats,
 };
 use nsplane_packet::{PacketBuf, Path, PeerId, TransportId};
 use tokio::sync::mpsc::error::TrySendError;
@@ -401,6 +402,12 @@ pub(crate) enum Command {
     PublicKey(oneshot::Sender<Option<PublicKey>>),
     PrivateKey(oneshot::Sender<Option<StaticSecret>>),
     Inject(Injection, oneshot::Sender<()>),
+    RearmHandshake(
+        PeerId,
+        Instant,
+        HandshakeEgress,
+        oneshot::Sender<HandshakeRearm>,
+    ),
     AddTransport(NewTransport, oneshot::Sender<Result<(), TransportError>>),
     RemoveTransport(TransportId, oneshot::Sender<Result<(), TransportError>>),
     ReplaceTransport(NewTransport, oneshot::Sender<Result<(), TransportError>>),
@@ -818,6 +825,27 @@ impl EngineHandle {
             .await
     }
 
+    /// Repeats a pending first-contact initiation once on the given egress, if the latest
+    /// initiation predates the monotonic confirmation time and the peer has no session.
+    ///
+    /// Capture `confirmed_at` at the confirmation event using
+    /// `tokio::time::Instant::now().into_std()` to match the engine clock, including when
+    /// time is paused. Pass the peer ID of the same installation. See
+    /// [`nsplane_core::Core::rearm_handshake_on`] for the contact lifecycle. The tag is
+    /// carried to the transport. [`HandshakeRearm::Initiated`] means the core queued the
+    /// datagram. Transport admission and delivery happen separately.
+    ///
+    /// Once queued, the command may take effect even if the caller stops waiting.
+    pub async fn rearm_handshake_on(
+        &self,
+        peer: PeerId,
+        confirmed_at: Instant,
+        egress: HandshakeEgress,
+    ) -> Result<HandshakeRearm, EngineError> {
+        self.call(|tx| Command::RearmHandshake(peer, confirmed_at, egress, tx))
+            .await
+    }
+
     /// Adds a transport under its [`Transport::id`] and spawns its tasks.
     ///
     /// Fails with [`TransportError::Duplicate`] when a transport with that id is installed;
@@ -844,10 +872,13 @@ impl EngineHandle {
     /// The old transport's tasks are stopped and the transport is dropped before this
     /// returns, so its socket is closed; then the new transport's tasks are spawned.
     /// Every datagram still queued for the old transport (being sent, in its transmit queue,
-    /// then waiting for room in it) goes out on the new transport, in order, ahead of later
-    /// ones; none is dropped. Fails with
-    /// [`TransportError::Unknown`] when no transport with that id is installed; `transport`
-    /// is then dropped.
+    /// then waiting for room in it) is offered to the new transport, in order, ahead of later
+    /// ones, with its buffer metadata. At send admission, bind any tag-based permit to the
+    /// datagram's peer, path and live transport or registration instance. The shared transport
+    /// ID alone cannot distinguish the old and new instances.
+    ///
+    /// Fails with [`TransportError::Unknown`] when no transport with that id is installed;
+    /// `transport` is then dropped.
     pub async fn replace_transport<T: Transport>(
         &self,
         transport: T,

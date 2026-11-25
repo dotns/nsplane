@@ -46,13 +46,27 @@ struct Schedule {
     stats: Option<Instant>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Clock {
+    /// The time of the latest call that passed it.
+    supplied: Option<Instant>,
+    sample_initiation: Option<fn() -> Instant>,
+}
+
+impl Clock {
+    fn initiation_time(self) -> Option<Instant> {
+        self.sample_initiation
+            .map_or(self.supplied, |sample| Some(sample()))
+    }
+}
+
 /// The sans-I/O WireGuard engine.
 ///
 /// Feed it with [`Core::handle_input`] (or batches of data packets with
 /// [`Core::handle_datagrams`] and [`Core::handle_locals`]) and [`Core::handle_timeout`], then
-/// drain [`Core::poll_output`] until it returns `None`. The core never reads the clock: every call
-/// that needs the time takes `now`, and the first such call starts the timer schedule
-/// reported by [`Core::poll_timeout`].
+/// drain [`Core::poll_output`] until it returns `None`. Time-aware calls take `now`. The first
+/// starts the timer schedule reported by [`Core::poll_timeout`]. A driver can use
+/// [`Core::with_initiation_clock`] to timestamp formatted initiations within a call.
 pub struct Core {
     peers: PeerTable,
     /// The allowed-IP lookups of the data path, valid for the current peer table.
@@ -65,8 +79,7 @@ pub struct Core {
     pool: PacketPool,
     outputs: VecDeque<Output>,
     schedule: Option<Schedule>,
-    /// The `now` of the latest call that passed the time.
-    now: Option<Instant>,
+    clock: Clock,
     /// Unanswered handshake initiations of the peers removed so far.
     removed_unanswered_handshakes: u64,
     /// Some peer is marked for plaintext egress (or was, until the next mark changes).
@@ -101,10 +114,21 @@ impl Core {
             pool: PacketPool::new(config.pool_size),
             outputs: VecDeque::new(),
             schedule: None,
-            now: None,
+            clock: Clock::default(),
             removed_unanswered_handshakes: 0,
             plaintext_egress: false,
         }
+    }
+
+    /// Sets a clock source sampled immediately after formatting each initiation.
+    ///
+    /// The source must use the same monotonic clock as the supplied `now` and confirmation
+    /// times. Timers and stats still use the supplied time. A core built with [`Core::new`]
+    /// alone uses that time for initiation timestamps too.
+    #[must_use]
+    pub fn with_initiation_clock(mut self, sample: fn() -> Instant) -> Self {
+        self.clock.sample_initiation = Some(sample);
+        self
     }
 
     /// Processes one input; the results are queued for [`Core::poll_output`].
@@ -317,7 +341,7 @@ impl Core {
 
     /// Starts the timer schedule on the first call that passes the time.
     fn start_schedule(&mut self, now: Instant) -> Schedule {
-        self.now = Some(now);
+        self.clock.supplied = Some(now);
         *self.schedule.get_or_insert_with(|| Schedule {
             tick: now + TICK,
             rate_limiter_reset: now + RATE_LIMITER_RESET,
