@@ -22,6 +22,7 @@ use crate::events::{
     DROP_SINK_ERROR, DROP_SINK_FULL, DROP_TRANSPORT_CLOSED, DROP_TRANSPORT_SEND_ERROR,
 };
 use crate::io::PacketSink;
+use crate::tracked::SendFailure;
 
 /// The sink as the owner task sees it.
 pub(super) struct InlineSink {
@@ -163,7 +164,7 @@ impl Owner {
                 closed += refused.len();
                 for (_, data) in refused {
                     slot.traffic
-                        .finish_tracked(&data, Some(DROP_TRANSPORT_CLOSED));
+                        .finish_tracked(&data, Some(SendFailure::Reason(DROP_TRANSPORT_CLOSED)));
                     self.core.recycle(data);
                 }
             }
@@ -222,13 +223,12 @@ impl Owner {
             return;
         };
         let mut batch = std::mem::take(&mut slot.inline);
-        let (sent, last_failed) = slot.send_now(&batch);
+        let (sent, failure) = slot.send_now(&batch);
         slot.backoff.record(self.inline.drains, sent > 0);
         // Only the last datagram of a call can be tracked, and the call attributes it.
         if sent == batch.len()
             && let Some((_, last)) = batch.last()
         {
-            let failure = last_failed.then_some(DROP_TRANSPORT_SEND_ERROR);
             slot.traffic.finish_tracked(last, failure);
         }
         for (path, data) in batch.drain(sent..) {
@@ -281,7 +281,7 @@ impl Owner {
         if data.is_tracked()
             && let Some(receipts) = &self.send_errors.receipts
         {
-            receipts.finish(data, Some(reason));
+            receipts.finish(data, Some(SendFailure::Reason(reason)));
         }
     }
 
