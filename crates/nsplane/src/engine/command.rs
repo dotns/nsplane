@@ -17,9 +17,12 @@ use super::transport::{Datagram, NewTransport, Start, Traffic, TransportSlot};
 use super::{Owner, PATH_MTU_REPORTS, Task, now};
 use crate::events::DROP_TRANSPORT_REMOVED;
 use crate::fragment::{FragmentStats, Fragmenter};
-use crate::handle::{Command, EngineStatus, Injection, QueueStats, TransportError, TransportStats};
+use crate::handle::{
+    Command, EngineStatus, Injection, InspectSendingSessions, QueueStats, TransportError,
+    TransportStats,
+};
 
-use crate::tracked::ExplicitPathDisposition;
+use crate::tracked::{ExplicitPathDisposition, ExplicitRegistration};
 
 impl Owner {
     /// Handles a command; breaks with the reply channel on shutdown.
@@ -39,6 +42,7 @@ impl Owner {
             Command::PeerHasSession(peer, reply) => {
                 let _ = reply.send(self.core.peer_has_session(peer));
             }
+            Command::InspectSendingSessions(decide) => self.inspect_sessions(decide),
             Command::PeerStats(peer, reply) => {
                 let _ = reply.send(self.core.peer_stats(peer));
             }
@@ -281,6 +285,10 @@ impl Owner {
         Ok(())
     }
 
+    fn inspect_sessions(&self, decide: InspectSendingSessions) {
+        decide(&|peer| self.core.peer_sending_session_index(peer).flatten());
+    }
+
     /// Hands an injected packet, its receipt marker cleared, or handshake to the core and
     /// sends what it produced.
     fn inject(&mut self, injection: Injection) {
@@ -296,8 +304,8 @@ impl Owner {
                 self.core
                     .inject_outbound_on(peer, path, untracked(packet), now);
             }
-            Injection::OutboundOnWithReceipt(peer, path, packet, reply) => {
-                self.inject_on_with_result(peer, path, packet, reply);
+            Injection::OutboundOnWithReceipt(peer, path, packet, reply, registration) => {
+                self.inject_on_with_result(peer, path, packet, reply, &registration);
             }
             Injection::Handshake(peer, path) => self.core.force_handshake(peer, path, now),
             Injection::HandshakeOn(peer, path) => self.core.force_handshake_on(peer, path, now),
@@ -311,7 +319,11 @@ impl Owner {
         path: Path,
         mut packet: PacketBuf,
         reply: oneshot::Sender<ExplicitPathDisposition>,
+        registration: &ExplicitRegistration,
     ) {
+        if reply.is_closed() {
+            return;
+        }
         let (Some(receipts), Some(Some(receiver_index))) = (
             self.send_errors.receipts.as_ref(),
             self.core.peer_sending_session_index(peer),
@@ -326,10 +338,12 @@ impl Owner {
             let _ = reply.send(ExplicitPathDisposition::Refused { reason });
             return;
         };
-        if let Some(tag) = receipts.begin_explicit(receiver_index, reply) {
+        if let Some(tag) = receipts.begin_explicit(receiver_index, reply, registration) {
             packet.set_tag(Some(tag));
-            packet.set_tracked(true);
-            self.core.inject_outbound_on(peer, path, packet, now());
+            packet.set_explicitly_tracked();
+            if let Some(reason) = self.core.inject_on(peer, path, packet, now()) {
+                receipts.refuse_explicit(tag, reason);
+            }
         }
     }
 
@@ -457,6 +471,7 @@ pub(super) const fn settles(command: &Command) -> bool {
         Command::Config(..)
             | Command::PeerStats(..)
             | Command::PeerHasSession(..)
+            | Command::InspectSendingSessions(..)
             | Command::Peers(..)
             | Command::Inject(..)
             | Command::RearmHandshake(..)

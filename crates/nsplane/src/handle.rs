@@ -394,16 +394,20 @@ pub(crate) enum Injection {
         Path,
         PacketBuf,
         oneshot::Sender<ExplicitPathDisposition>,
+        Arc<crate::tracked::ExplicitRegistration>,
     ),
     Handshake(PeerId, Option<Path>),
     HandshakeOn(PeerId, Path),
 }
+
+pub(crate) type InspectSendingSessions = Box<dyn FnOnce(&dyn Fn(PeerId) -> Option<u32>) + Send>;
 
 pub(crate) enum Command {
     Config(ConfigChange, oneshot::Sender<()>),
     PeerId(PublicKey, oneshot::Sender<Option<PeerId>>),
     PeerStats(PeerId, oneshot::Sender<Option<PeerStats>>),
     PeerHasSession(PeerId, oneshot::Sender<Option<bool>>),
+    InspectSendingSessions(InspectSendingSessions),
     Peers(oneshot::Sender<Vec<PeerStats>>),
     PublicKey(oneshot::Sender<Option<PublicKey>>),
     PrivateKey(oneshot::Sender<Option<StaticSecret>>),
@@ -749,6 +753,29 @@ impl EngineHandle {
         self.call(|tx| Command::PeerHasSession(peer, tx)).await
     }
 
+    /// Runs a short synchronous decision on the engine owner after preceding crypto
+    /// work settles. The supplied lookup reads the current local sending-session
+    /// index. No session can change until the decision returns.
+    ///
+    /// The decision must not wait for the engine or do network I/O.
+    ///
+    /// # Errors
+    ///
+    /// The engine stopped before returning the decision.
+    pub async fn with_sending_sessions<R: Send + 'static>(
+        &self,
+        decide: impl FnOnce(&dyn Fn(PeerId) -> Option<u32>) -> R + Send + 'static,
+    ) -> Result<R, EngineError> {
+        self.call(|reply| {
+            Command::InspectSendingSessions(Box::new(move |session| {
+                if !reply.is_closed() {
+                    let _ = reply.send(decide(session));
+                }
+            }))
+        })
+        .await
+    }
+
     /// Configuration and counters of a peer.
     pub async fn peer_stats(&self, peer: PeerId) -> Result<Option<PeerStats>, EngineError> {
         self.call(|tx| Command::PeerStats(peer, tx)).await
@@ -819,8 +846,8 @@ impl EngineHandle {
     /// so callers can release lifecycle locks before waiting for the outcome.
     ///
     /// Requires [`crate::EngineBuilder::tracked_sender`]. The packet uses one
-    /// receipt slot until the transport accepts it, or until it is refused
-    /// locally. The original tag and tracking marker are replaced.
+    /// receipt slot until acceptance, local refusal or abandonment. The
+    /// original tag and tracking marker are replaced.
     ///
     /// # Errors
     ///
@@ -832,14 +859,16 @@ impl EngineHandle {
         packet: PacketBuf,
     ) -> Result<ExplicitPathReceipt, EngineError> {
         let (result, receiver) = oneshot::channel();
+        let registration = Arc::new(crate::tracked::ExplicitRegistration::default());
+        let receipt = ExplicitPathReceipt::new(receiver, Arc::clone(&registration));
         self.call(|ack| {
             Command::Inject(
-                Injection::OutboundOnWithReceipt(peer, path, packet, result),
+                Injection::OutboundOnWithReceipt(peer, path, packet, result, registration),
                 ack,
             )
         })
         .await?;
-        Ok(ExplicitPathReceipt(receiver))
+        Ok(receipt)
     }
 
     /// Starts a handshake with `peer` now; a `path` becomes the peer's path first.

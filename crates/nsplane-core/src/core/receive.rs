@@ -431,6 +431,7 @@ impl Core {
                 .then(|| peer.with_tunnel(Tunn::last_handshake_rtt))
                 .flatten()
                 .map(|ms| Duration::from_millis(u64::from(ms)));
+            self.policy.on_session_installed(id);
             handshakes_completed(&mut self.outputs, id, completed, Some(path), rtt);
         }
 
