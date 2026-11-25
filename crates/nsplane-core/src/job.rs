@@ -132,6 +132,14 @@ impl CryptoJob {
         }
     }
 
+    /// The result if the tunnel finished the packet while preparing the job.
+    pub(crate) const fn prepared_outcome(&self) -> Option<&Outcome> {
+        match &self.stage {
+            Stage::Done(outcome) => Some(outcome),
+            _ => None,
+        }
+    }
+
     /// The peer whose tunnel the job uses.
     pub const fn peer(&self) -> PeerId {
         self.peer

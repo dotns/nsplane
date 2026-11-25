@@ -1,5 +1,7 @@
 //! Per-peer path decisions.
 
+use std::num::NonZeroU64;
+
 use nsplane_packet::{Path, PeerId};
 
 /// The kind of a WireGuard message, as seen by a [`PathPolicy`].
@@ -26,6 +28,26 @@ pub enum Roam {
     Keep,
 }
 
+/// Explicit egress for a handshake datagram.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandshakeEgress {
+    /// Destination of this datagram. Handshake egress is unmarked (Not-ECT).
+    pub path: Path,
+    /// Opaque metadata carried to the transport on the outgoing buffer.
+    pub tag: Option<NonZeroU64>,
+}
+
+/// How to handle the reply to an authenticated handshake initiation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandshakeReply {
+    /// Apply normal roaming and response path selection.
+    Default,
+    /// Send the response on this egress, independently of normal path selection.
+    Send(HandshakeEgress),
+    /// Drop the initiation and count the refusal.
+    Refuse,
+}
+
 /// Per-peer path decisions; the engine never changes a path on its own, it asks
 /// [`PathPolicy::on_authenticated`].
 pub trait PathPolicy: Send + Sync + 'static {
@@ -43,6 +65,23 @@ pub trait PathPolicy: Send + Sync + 'static {
     /// address checks and before [`crate::PacketFilter::inbound_from`] sees the decrypted
     /// packet of the same datagram.
     fn on_authenticated(&self, peer: PeerId, from: &Path, kind: MessageKind) -> Roam;
+
+    /// Decides how to reply after authenticating the initiator and checking for replay.
+    ///
+    /// `ingress_tag` is the received buffer's opaque [`crate::PacketBuf::tag`]. The hook
+    /// runs synchronously before the response, session, roaming or normal path selection.
+    /// [`HandshakeReply::Refuse`] skips all of them and counts
+    /// [`crate::reasons::HANDSHAKE_REPLY_REFUSED`]. An explicit egress still allows
+    /// [`PathPolicy::on_authenticated`] to decide roaming. The hook only sees initiations
+    /// that passed the handshake gate and authentication.
+    fn handshake_reply(
+        &self,
+        _peer: PeerId,
+        _from: &Path,
+        _ingress_tag: Option<NonZeroU64>,
+    ) -> HandshakeReply {
+        HandshakeReply::Default
+    }
 
     /// Whether [`PathPolicy::on_authenticated`] is called for every authenticated message,
     /// on the peer's current path too (where its answer changes nothing), e.g. to keep a

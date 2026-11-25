@@ -38,6 +38,8 @@ pub const SESSION_EXPIRED: &str = "session expired";
 /// The peer's tunnel rejected a verified handshake message (bad keys, replayed timestamp,
 /// no matching handshake in flight).
 pub const HANDSHAKE_REJECTED: &str = "handshake rejected";
+/// The path policy refused an authenticated handshake initiation.
+pub const HANDSHAKE_REPLY_REFUSED: &str = "handshake reply refused";
 /// A local packet's destination is in no peer's allowed IPs.
 pub const NO_ROUTE: &str = "no route";
 /// A local packet could not be encrypted.

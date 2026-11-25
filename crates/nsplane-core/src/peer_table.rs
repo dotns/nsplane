@@ -222,6 +222,7 @@ impl PeerTable {
                     own.public,
                     Some(Arc::clone(&own.gate)),
                 );
+                peer.pending_contact = None;
             }
         }
         if let Some(default) = self.identities.first_mut() {
