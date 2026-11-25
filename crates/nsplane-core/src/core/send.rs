@@ -68,7 +68,7 @@ impl Core {
         if !self.addresses_allowed(peer, slot, src, dst, &mut Lookups::default()) {
             return self.pool.put(packet);
         }
-        self.deliver_filtered(peer, Some(slot), from, packet, len);
+        self.deliver_filtered(peer, Some(slot), from, None, packet, len);
     }
 
     /// Encrypts `packet` like `Input::Local`, bypassing the outbound filters.

@@ -53,6 +53,18 @@ pub trait PacketFilter: Send + Sync + 'static {
         self.inbound(peer, packet)
     }
 
+    /// WireGuard plaintext with the local receiver index of the session that
+    /// authenticated it. Plaintext ingress calls [`Self::inbound_from`] instead.
+    fn inbound_from_session(
+        &self,
+        peer: PeerId,
+        from: &Path,
+        _receiver_index: u32,
+        packet: &mut PacketBuf,
+    ) -> Verdict {
+        self.inbound_from(peer, from, packet)
+    }
+
     /// Local packet routed to `peer`, before it is encrypted. May rewrite it in place.
     ///
     /// The filter sees the packet's tag and may set it. The receipt marker is not the

@@ -72,7 +72,9 @@ impl Core {
         }
         let outcome = job::open(&mut peer.tunnel_mut(), path, &mut data);
         match self.opened(id, Some(slot), path, &data, outcome, lookups) {
-            Some(plain_len) => self.deliver_opened(id, Some(slot), path, data, plain_len),
+            Some((plain_len, index)) => {
+                self.deliver_opened(id, Some(slot), path, data, plain_len, index);
+            }
             None => self.pool.put(data),
         }
     }
@@ -107,6 +109,7 @@ impl Core {
         path: Path,
         mut data: PacketBuf,
         plain_len: usize,
+        receiver_index: u32,
     ) {
         // The plaintext lies behind the data header: move the packet start past it. A
         // decrypted datagram is longer than its header, so this does not fail.
@@ -115,7 +118,7 @@ impl Core {
             return self.dropped(Some(id), reasons::DECAPSULATE_ERROR);
         }
         data.set_len(plain_len);
-        self.deliver_filtered(id, slot, path, data, plain_len);
+        self.deliver_filtered(id, slot, path, Some(receiver_index), data, plain_len);
     }
 
     /// Delivers `packet`, `len` bytes from peer `id` at `slot` that arrived on `path` and
@@ -125,11 +128,16 @@ impl Core {
         id: PeerId,
         slot: Option<usize>,
         path: Path,
+        receiver_index: Option<u32>,
         mut packet: PacketBuf,
         len: usize,
     ) {
         for filter in &self.filters {
-            match filter.inbound_from(id, &path, &mut packet) {
+            let verdict = match receiver_index {
+                Some(index) => filter.inbound_from_session(id, &path, index, &mut packet),
+                None => filter.inbound_from(id, &path, &mut packet),
+            };
+            match verdict {
                 Verdict::Accept => {}
                 Verdict::Drop { reason } => {
                     self.pool.put(packet);
@@ -158,7 +166,7 @@ impl Core {
         datagram: &PacketBuf,
         outcome: Outcome,
         lookups: &mut Lookups,
-    ) -> Option<usize> {
+    ) -> Option<(usize, u32)> {
         let (plain_len, src, handshakes) = match outcome {
             Outcome::Opened {
                 plain_len,
@@ -175,6 +183,9 @@ impl Core {
                 return None;
             }
         };
+        // The header still precedes the plaintext. Its receiver index names the
+        // session selected and verified by successful decryption.
+        let receiver_index = u32::from_le_bytes(datagram.as_packet().get(4..8)?.try_into().ok()?);
         let slot = slot?;
         let peer = self.peers.at_mut(slot)?;
         peer.add_rx(datagram.len() as u64);
@@ -193,7 +204,7 @@ impl Core {
                 .path()
                 .is_some_and(|current| same_route(&current, &path))
         {
-            self.authenticated(id, path, kind, completed);
+            self.authenticated(id, path, kind, completed, Some(receiver_index));
         }
         // The first message in a session this side answered as responder confirms it: only
         // now may the packets queued for lack of a session leave in it.
@@ -209,7 +220,7 @@ impl Core {
                 .and_then(Tunn::dst_address)
         };
         self.addresses_allowed(id, slot, src, dst, lookups)
-            .then_some(plain_len)
+            .then_some((plain_len, receiver_index))
     }
 
     /// Whether peer `id` at `slot` may send a packet from `src` to `dst` (read only when the
@@ -379,11 +390,11 @@ impl Core {
 
         let Some(reply_len) = reply_len else {
             self.pool.put(reply);
-            return self.authenticated(id, path, kind, completed);
+            return self.authenticated(id, path, kind, completed, None);
         };
         reply.set_len(reply_len);
         let reply_kind = message_kind(reply.as_packet());
-        self.authenticated(id, path, kind, completed);
+        self.authenticated(id, path, kind, completed, None);
         let egress = match decision {
             HandshakeReply::Send(egress) => Some(egress),
             HandshakeReply::Default | HandshakeReply::Refuse => None,
@@ -400,7 +411,14 @@ impl Core {
     /// Records an authenticated message of `kind` from `peer` on `path`: reports the
     /// handshakes the message `completed` and a new off-path source, and lets the policy
     /// decide about roaming.
-    fn authenticated(&mut self, id: PeerId, path: Path, kind: MessageKind, completed: u64) {
+    fn authenticated(
+        &mut self,
+        id: PeerId,
+        path: Path,
+        kind: MessageKind,
+        completed: u64,
+        receiver_index: Option<u32>,
+    ) {
         let Some(peer) = self.peers.peer_mut(id) else {
             return;
         };
@@ -420,19 +438,23 @@ impl Core {
         if !roams(kind) {
             return;
         }
+        let observe = || match receiver_index {
+            Some(index) => self.policy.on_authenticated_session(id, &path, kind, index),
+            None => self.policy.on_authenticated(id, &path, kind),
+        };
         if peer
             .path()
             .is_some_and(|current| same_route(&current, &path))
         {
             if self.observe_every_message {
                 // Already the peer's path: the answer changes nothing.
-                let _ = self.policy.on_authenticated(id, &path, kind);
+                let _ = observe();
             }
             return;
         }
         // The policy sees every message, but a source is reported once until the path
         // changes or a handshake completes; an adoption is always reported first.
-        let roam = self.policy.on_authenticated(id, &path, kind);
+        let roam = observe();
         if peer.report_from(path) || roam == Roam::Adopt {
             self.outputs.push_back(Output::Event(Event::Authenticated {
                 peer: id,

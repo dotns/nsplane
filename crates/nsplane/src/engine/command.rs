@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use nsplane_core::x25519::PublicKey;
-use nsplane_core::{ConfigChange, Event, Input, PeerStats};
-use nsplane_packet::{MAX_BATCH, PacketBuf, TransportId};
+use nsplane_core::{ConfigChange, Event, Input, PeerStats, reasons};
+use nsplane_packet::{MAX_BATCH, PacketBuf, Path, PeerId, TransportId};
 use tokio::sync::{mpsc, oneshot};
 
 use super::output::Backoff;
@@ -18,6 +18,8 @@ use super::{Owner, PATH_MTU_REPORTS, Task, now};
 use crate::events::DROP_TRANSPORT_REMOVED;
 use crate::fragment::{FragmentStats, Fragmenter};
 use crate::handle::{Command, EngineStatus, Injection, QueueStats, TransportError, TransportStats};
+
+use crate::tracked::ExplicitPathDisposition;
 
 impl Owner {
     /// Handles a command; breaks with the reply channel on shutdown.
@@ -59,6 +61,10 @@ impl Owner {
                     .rearm_handshake_on(peer, confirmed_at, egress, now());
                 self.drain(false);
                 let _ = reply.send(decision);
+            }
+            Command::InjectOnWithResult(peer, path, packet, reply, ack) => {
+                self.inject_on_with_result(peer, path, packet, reply);
+                let _ = ack.send(());
             }
             Command::AddTransport(transport, reply) => {
                 let _ = reply.send(self.add_transport(transport));
@@ -300,6 +306,35 @@ impl Owner {
         self.drain(false);
     }
 
+    fn inject_on_with_result(
+        &mut self,
+        peer: PeerId,
+        path: Path,
+        mut packet: PacketBuf,
+        reply: oneshot::Sender<ExplicitPathDisposition>,
+    ) {
+        let (Some(receipts), Some(Some(receiver_index))) = (
+            self.send_errors.receipts.as_ref(),
+            self.core.peer_sending_session_index(peer),
+        ) else {
+            let reason = if self.send_errors.receipts.is_none() {
+                "explicit path receipts disabled"
+            } else if self.core.peer_has_session(peer).is_none() {
+                reasons::NO_ROUTE
+            } else {
+                reasons::NO_SESSION
+            };
+            let _ = reply.send(ExplicitPathDisposition::Refused { reason });
+            return;
+        };
+        if let Some(tag) = receipts.begin_explicit(receiver_index, reply) {
+            packet.set_tag(Some(tag));
+            packet.set_tracked(true);
+            self.core.inject_outbound_on(peer, path, packet, now());
+            self.drain(false);
+        }
+    }
+
     /// Stops and removes transport `id`; the datagrams still queued for it are dropped.
     async fn remove_transport(&mut self, id: TransportId) -> Result<(), TransportError> {
         let old = self
@@ -426,6 +461,7 @@ pub(super) const fn settles(command: &Command) -> bool {
             | Command::PeerHasSession(..)
             | Command::Peers(..)
             | Command::Inject(..)
+            | Command::InjectOnWithResult(..)
             | Command::RearmHandshake(..)
             | Command::DropCounters(..)
             | Command::Status(..)
