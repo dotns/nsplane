@@ -11,11 +11,11 @@ The organization workflow inventory found no deployment workflow in the canonica
 
 ## Proposal
 
-Have the repository owner require release tags to identify the live canonical main revision when cutting a release. Any GitHub mirror used by a consumer must agree with that canonical commit and tag. Preserve release tags and dependency pins after publication. Record exact source and mirror identities at release time.
+Have the repository owner pin a canonical main revision when cutting a release. Publication checks that the selected commit remains in main history and that any GitHub mirror used by a consumer contains the same source commit and tag. Main may advance during the build. Preserve release tags and dependency pins after publication. Record exact source and mirror identities at release time.
 
 ## Verification
 
-Exercise matching, stale, divergent, and lagging-mirror Git fixtures without publishing a tag. Verify that a validation branch build remains available through the existing test workflow.
+Exercise matching, advanced main, divergent, and missing mirror source fixtures without publishing a tag. Verify that a validation branch build remains available through the existing test workflow.
 
 ## Scope
 
