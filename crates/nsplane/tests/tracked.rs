@@ -750,6 +750,63 @@ async fn explicit_path_reports_output_refusal_after_sealing() {
     b.expect_no_delivery().await;
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[tokio::test]
+async fn explicit_path_distinguishes_path_refusal_from_buffer_exhaustion() {
+    use nix::errno::Errno;
+    for inline in [false, true] {
+        let (a, mut b, script) = connected(Setup {
+            inline,
+            ..Setup::default()
+        })
+        .await;
+        let peer = a.peer_of(&b).await;
+        let path = explicit_path(&a, &b);
+        let receiver_index = a
+            .handle
+            .with_sending_sessions(move |session| session(peer))
+            .await
+            .unwrap()
+            .unwrap();
+        for errno in [
+            Errno::EPERM,
+            Errno::EACCES,
+            Errno::ENETUNREACH,
+            Errno::EHOSTUNREACH,
+            Errno::ENOBUFS,
+        ] {
+            let before = tokio::time::Instant::now().into_std();
+            script.state.lock().unwrap().fail_explicit = Some(errno as i32);
+            let receipt = a
+                .handle
+                .inject_outbound_on_with_receipt(peer, path, tagged(IP_B, 21))
+                .await
+                .unwrap();
+            let outcome = timeout(WAIT, receipt.outcome()).await.unwrap().unwrap();
+            if errno == Errno::ENOBUFS {
+                assert_eq!(
+                    outcome,
+                    nsplane::ExplicitPathDisposition::Refused {
+                        reason: DROP_TRANSPORT_SEND_ERROR
+                    },
+                    "inline={inline}"
+                );
+            } else {
+                let nsplane::ExplicitPathDisposition::PathRefused {
+                    at,
+                    receiver_index: sealed_with,
+                } = outcome
+                else {
+                    panic!("expected a path refusal for {errno}, got {outcome:?}, inline={inline}");
+                };
+                assert!(at >= before && at <= tokio::time::Instant::now().into_std());
+                assert_eq!(sealed_with, receiver_index);
+            }
+        }
+        b.expect_no_delivery().await;
+    }
+}
+
 struct ReceiveSession(Arc<Mutex<Option<u32>>>);
 impl PacketFilter for ReceiveSession {
     fn inbound(&self, _peer: PeerId, _packet: &mut PacketBuf) -> Verdict {

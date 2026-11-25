@@ -1,6 +1,6 @@
 # nstun - Plan Index
 
-> Updated: 2026-11-06
+> Updated: 2026-11-25
 
 ## Usage
 
@@ -81,3 +81,5 @@ Each plan is a single line linking to its detail file. All detailed information 
 - [x] [**20261124-1634-handshake-format-order Order handshake re-arms by successful formatting**](20261124-1634-handshake-format-order.md) `2026-11-24`
 
 - [x] [**20261125-0248-explicit-path-disposition Report explicit-path transport results**](20261125-0248-explicit-path-disposition.md) `2026-11-25`
+
+- [x] [**20261125-1604-classify-explicit-path-refusals Classify explicit-path send failures**](20261125-1604-classify-explicit-path-refusals.md) `2026-11-25`
