@@ -204,6 +204,11 @@ same session identity. Other failures return `Refused` with a drop reason. Local
 exhaustion uses `DROP_TRANSPORT_SEND_ERROR`, as do the existing tracked-packet results and
 drop counters for transport send failures.
 
+A `PathRefused` names the operating-system result for that send, not a verdict on the
+remote path alone: a host-wide condition (network down, a default-deny output rule, a
+mobile background or data-saver restriction) refuses every path at once. Consumers that
+count refusals as path failures should compare paths before demoting one of them.
+
 ### Tracked packets
 
 `EngineBuilder::tracked_sender(capacity)` returns a `TrackedSender` and its `SendResults`.
