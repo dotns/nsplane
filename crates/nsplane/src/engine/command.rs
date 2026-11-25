@@ -62,10 +62,6 @@ impl Owner {
                 self.drain(false);
                 let _ = reply.send(decision);
             }
-            Command::InjectOnWithResult(peer, path, packet, reply, ack) => {
-                self.inject_on_with_result(peer, path, packet, reply);
-                let _ = ack.send(());
-            }
             Command::AddTransport(transport, reply) => {
                 let _ = reply.send(self.add_transport(transport));
             }
@@ -300,6 +296,9 @@ impl Owner {
                 self.core
                     .inject_outbound_on(peer, path, untracked(packet), now);
             }
+            Injection::OutboundOnWithReceipt(peer, path, packet, reply) => {
+                self.inject_on_with_result(peer, path, packet, reply);
+            }
             Injection::Handshake(peer, path) => self.core.force_handshake(peer, path, now),
             Injection::HandshakeOn(peer, path) => self.core.force_handshake_on(peer, path, now),
         }
@@ -331,7 +330,6 @@ impl Owner {
             packet.set_tag(Some(tag));
             packet.set_tracked(true);
             self.core.inject_outbound_on(peer, path, packet, now());
-            self.drain(false);
         }
     }
 
@@ -461,7 +459,6 @@ pub(super) const fn settles(command: &Command) -> bool {
             | Command::PeerHasSession(..)
             | Command::Peers(..)
             | Command::Inject(..)
-            | Command::InjectOnWithResult(..)
             | Command::RearmHandshake(..)
             | Command::DropCounters(..)
             | Command::Status(..)
