@@ -68,7 +68,7 @@ impl Core {
         if !self.addresses_allowed(peer, slot, src, dst, &mut Lookups::default()) {
             return self.pool.put(packet);
         }
-        self.deliver_filtered(peer, Some(slot), from, packet, len);
+        self.deliver_filtered(peer, Some(slot), from, None, packet, len);
     }
 
     /// Encrypts `packet` like `Input::Local`, bypassing the outbound filters.
@@ -106,6 +106,18 @@ impl Core {
         packet: PacketBuf,
         now: Instant,
     ) {
+        self.inject_on(peer, path, packet, now);
+    }
+
+    /// Seals an explicit receipt packet and reports any refusal before transport.
+    #[doc(hidden)]
+    pub fn inject_on(
+        &mut self,
+        peer: PeerId,
+        path: Path,
+        packet: PacketBuf,
+        now: Instant,
+    ) -> Option<&'static str> {
         self.start_schedule(now);
         let Some(p) = self
             .peers
@@ -113,7 +125,8 @@ impl Core {
             .and_then(|slot| self.peers.at_mut(slot))
         else {
             not_sent(&mut self.outputs, token(&packet), None, reasons::NO_ROUTE);
-            return self.pool.put(packet);
+            self.pool.put(packet);
+            return Some(reasons::NO_ROUTE);
         };
         if !p.tunnel_mut().has_session() {
             not_sent(
@@ -123,14 +136,28 @@ impl Core {
                 reasons::NO_SESSION,
             );
             self.pool.put(packet);
-            return self.dropped(Some(peer), reasons::NO_SESSION);
+            self.dropped(Some(peer), reasons::NO_SESSION);
+            return Some(reasons::NO_SESSION);
         }
         let (mut packet, len) = self.layout_for_sealing(packet);
         let Some(p) = self.peers.peer_mut(peer) else {
             not_sent(&mut self.outputs, token(&packet), None, reasons::NO_ROUTE);
-            return self.pool.put(packet);
+            self.pool.put(packet);
+            return Some(reasons::NO_ROUTE);
         };
         let outcome = job::seal(&mut p.tunnel_mut(), &mut packet, len);
+        let failure = match outcome {
+            Outcome::Sealed(len)
+                if matches!(
+                    message_kind(packet.as_packet().get(..len).unwrap_or_default()),
+                    MessageKind::Data | MessageKind::Keepalive
+                ) =>
+            {
+                None
+            }
+            Outcome::Sealed(_) | Outcome::Queued => Some(reasons::NO_SESSION),
+            _ => Some(reasons::ENCAPSULATE_ERROR),
+        };
         record_sealed_initiation(p, self.clock, &packet, &outcome);
         let path = Path {
             ecn: Ecn::NotEct,
@@ -146,6 +173,7 @@ impl Core {
             outcome,
             len,
         );
+        failure
     }
 
     /// Encrypts a local packet in place and transmits it to the peer it is routed to.
@@ -339,7 +367,11 @@ impl Core {
             copy.set_len(DATA_HEADER_SZ + len);
             copy.as_packet_mut()[DATA_HEADER_SZ..].copy_from_slice(packet.as_packet());
             copy.set_tag(packet.tag());
-            copy.set_tracked(packet.is_tracked());
+            if packet.is_explicitly_tracked() {
+                copy.set_explicitly_tracked();
+            } else {
+                copy.set_tracked(packet.is_tracked());
+            }
             self.pool.put(mem::replace(&mut packet, copy));
         }
         packet.set_len((DATA_HEADER_SZ + len + TAILROOM).max(HANDSHAKE_INIT_SZ));
@@ -489,8 +521,10 @@ pub(super) fn sealed(
         // A handshake initiation written into the buffer of a packet queued behind it: the
         // buffer is no longer that packet.
         not_sent(outputs, token(&packet), Some(id), reasons::NO_SESSION);
-        packet.set_tag(None);
-        packet.set_tracked(false);
+        if kind != MessageKind::Keepalive || !packet.is_explicitly_tracked() {
+            packet.set_tag(None);
+            packet.set_tracked(false);
+        }
         None
     };
     transmit_tracked(outputs, pool, policy, id, peer, kind, packet, tracked);
@@ -557,7 +591,7 @@ fn transmit_tracked(
 
 /// The token of a tracked packet: its tag, if its receipt marker is set.
 pub(super) const fn token(packet: &PacketBuf) -> Option<NonZeroU64> {
-    if packet.is_tracked() {
+    if packet.is_tracked() && !packet.is_explicitly_tracked() {
         packet.tag()
     } else {
         None

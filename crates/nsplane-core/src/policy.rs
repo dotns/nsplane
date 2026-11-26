@@ -83,6 +83,22 @@ pub trait PathPolicy: Send + Sync + 'static {
         HandshakeReply::Default
     }
 
+    /// A handshake completed. Runs on the core owner before its authenticated
+    /// path callback and before delivery of the completion event.
+    fn on_session_installed(&self, _peer: PeerId) {}
+
+    /// Session-aware observation of authenticated transport data and keepalives.
+    /// `receiver_index` identifies the local session that decrypted the datagram.
+    fn on_authenticated_session(
+        &self,
+        peer: PeerId,
+        from: &Path,
+        kind: MessageKind,
+        _receiver_index: u32,
+    ) -> Roam {
+        self.on_authenticated(peer, from, kind)
+    }
+
     /// Whether [`PathPolicy::on_authenticated`] is called for every authenticated message,
     /// on the peer's current path too (where its answer changes nothing), e.g. to keep a
     /// path alive or detect its loss. Read once when the core is built; `false` by default,

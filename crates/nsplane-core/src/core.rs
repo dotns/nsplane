@@ -316,7 +316,9 @@ impl Core {
                 let opened =
                     self.opened(id, slot, path, &job.buf, outcome, &mut Lookups::default());
                 match opened {
-                    Some(plain_len) => self.deliver_opened(id, slot, path, job.buf, plain_len),
+                    Some((plain_len, index)) => {
+                        self.deliver_opened(id, slot, path, job.buf, plain_len, index);
+                    }
                     None => self.pool.put(job.buf),
                 }
             }

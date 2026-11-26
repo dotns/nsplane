@@ -4,14 +4,16 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::fmt;
+use std::io;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::Poll;
+use std::time::Instant;
 
 use nsplane_core::reasons;
 use nsplane_packet::{PacketBuf, PeerId};
-use tokio::sync::{Notify, Semaphore, TryAcquireError, mpsc};
+use tokio::sync::{Notify, Semaphore, TryAcquireError, mpsc, oneshot};
 
 /// What became of a tracked packet; see [`SendResult`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +46,117 @@ pub struct SendResult {
     /// Sent, or not sent and why.
     pub outcome: SendOutcome,
 }
+
+/// The disposition of one explicit-path injection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExplicitPathDisposition {
+    /// The datagram was accepted by the transport.
+    Accepted {
+        /// When the transport accepted it, on the engine's monotonic clock.
+        at: Instant,
+        /// The local receiver index of the WireGuard session that sealed it.
+        receiver_index: u32,
+    },
+    /// The transport returned a permission or network reachability error.
+    PathRefused {
+        /// When the transport returned the error, on the engine's monotonic clock.
+        at: Instant,
+        /// The local receiver index of the WireGuard session that sealed it.
+        receiver_index: u32,
+    },
+    /// The engine or transport rejected the packet locally for another reason.
+    Refused {
+        /// A core or engine drop reason.
+        reason: &'static str,
+    },
+}
+
+pub(crate) enum SendFailure {
+    Reason(&'static str),
+    PathRefused(Instant),
+}
+
+impl SendFailure {
+    pub(crate) fn from_transport(error: &io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::PermissionDenied
+            | io::ErrorKind::NetworkDown
+            | io::ErrorKind::NetworkUnreachable
+            | io::ErrorKind::HostUnreachable => {
+                Self::PathRefused(tokio::time::Instant::now().into_std())
+            }
+            _ => Self::Reason(reasons::TRANSPORT_SEND_ERROR),
+        }
+    }
+
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::Reason(reason) => reason,
+            Self::PathRefused(_) => reasons::TRANSPORT_SEND_ERROR,
+        }
+    }
+}
+
+/// The transport result of an explicit-path command the owner has processed.
+#[derive(Debug)]
+pub struct ExplicitPathReceipt {
+    receiver: Option<oneshot::Receiver<ExplicitPathDisposition>>,
+    registration: Arc<ExplicitRegistration>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ExplicitRegistration(Mutex<Option<(Weak<Receipts>, NonZeroU64)>>);
+
+impl ExplicitRegistration {
+    fn lock(&self) -> MutexGuard<'_, Option<(Weak<Receipts>, NonZeroU64)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for ExplicitPathReceipt {
+    fn drop(&mut self) {
+        drop(self.receiver.take());
+        if let Some((receipts, id)) = self.registration.lock().take()
+            && let Some(receipts) = receipts.upgrade()
+        {
+            let _ = receipts.take_explicit(id);
+        }
+    }
+}
+
+impl ExplicitPathReceipt {
+    pub(crate) const fn new(
+        receiver: oneshot::Receiver<ExplicitPathDisposition>,
+        registration: Arc<ExplicitRegistration>,
+    ) -> Self {
+        Self {
+            receiver: Some(receiver),
+            registration,
+        }
+    }
+
+    /// Waits for transport acceptance or a local refusal.
+    ///
+    /// # Errors
+    ///
+    /// The engine stopped without a result.
+    pub async fn outcome(mut self) -> Result<ExplicitPathDisposition, crate::EngineError> {
+        self.receiver
+            .as_mut()
+            .ok_or(crate::EngineError)?
+            .await
+            .map_err(|_| crate::EngineError)
+    }
+}
+
+#[derive(Debug)]
+struct PendingExplicitPath {
+    receiver_index: u32,
+    reply: oneshot::Sender<ExplicitPathDisposition>,
+}
+
+const EXPLICIT_RECEIPTS_FULL: &str = "explicit path receipts full";
 
 /// Why [`TrackedSender`] refused a packet, with the packet (its receipt marker cleared).
 #[derive(Debug)]
@@ -210,6 +323,8 @@ struct State {
     outstanding: HashMap<NonZeroU64, Option<(PeerId, usize)>>,
     /// Results not received yet.
     results: VecDeque<SendResult>,
+    explicit: HashMap<NonZeroU64, PendingExplicitPath>,
+    next_explicit: Option<NonZeroU64>,
     /// The engine stopped, or was never built: nothing more is accepted.
     stopped: bool,
     /// [`SendResults`] exists.
@@ -226,6 +341,8 @@ impl Receipts {
             state: Mutex::new(State {
                 outstanding: HashMap::new(),
                 results: VecDeque::new(),
+                explicit: HashMap::new(),
+                next_explicit: Some(NonZeroU64::MAX),
                 stopped: false,
                 receiver: true,
                 queue,
@@ -281,6 +398,65 @@ impl Receipts {
         Ok(())
     }
 
+    /// Reserves one slot and assigns an ID that is never reused by this engine.
+    pub(crate) fn begin_explicit(
+        self: &Arc<Self>,
+        receiver_index: u32,
+        reply: oneshot::Sender<ExplicitPathDisposition>,
+        registration: &ExplicitRegistration,
+    ) -> Option<NonZeroU64> {
+        let mut registered = registration.lock();
+        if reply.is_closed() {
+            return None;
+        }
+        let Ok(permit) = self.permits.try_acquire() else {
+            let _ = reply.send(ExplicitPathDisposition::Refused {
+                reason: EXPLICIT_RECEIPTS_FULL,
+            });
+            return None;
+        };
+        let mut state = self.lock();
+        if state.stopped {
+            let _ = reply.send(ExplicitPathDisposition::Refused {
+                reason: reasons::ENGINE_STOPPED,
+            });
+            return None;
+        }
+        let Some(id) = state.next_explicit else {
+            let _ = reply.send(ExplicitPathDisposition::Refused {
+                reason: EXPLICIT_RECEIPTS_FULL,
+            });
+            return None;
+        };
+        state.next_explicit = NonZeroU64::new(id.get() - 1);
+        state.explicit.insert(
+            id,
+            PendingExplicitPath {
+                receiver_index,
+                reply,
+            },
+        );
+        *registered = Some((Arc::downgrade(self), id));
+        permit.forget();
+        drop(state);
+        drop(registered);
+        Some(id)
+    }
+
+    fn take_explicit(&self, id: NonZeroU64) -> Option<PendingExplicitPath> {
+        let receipt = self.lock().explicit.remove(&id)?;
+        self.permits.add_permits(1);
+        Some(receipt)
+    }
+
+    pub(crate) fn refuse_explicit(&self, id: NonZeroU64, reason: &'static str) {
+        if let Some(receipt) = self.take_explicit(id) {
+            let _ = receipt
+                .reply
+                .send(ExplicitPathDisposition::Refused { reason });
+        }
+    }
+
     /// The packets accepted so far.
     pub(crate) fn accepted(&self) -> u64 {
         self.accepted.load(Ordering::Acquire)
@@ -304,17 +480,39 @@ impl Receipts {
     }
 
     /// Reports the tracked datagram `data` as sent, or as not sent for `failure`.
-    pub(crate) fn finish(&self, data: &PacketBuf, failure: Option<&'static str>) {
+    pub(crate) fn finish(&self, data: &PacketBuf, failure: Option<SendFailure>) {
         let Some(tag) = data.tag() else {
             return;
         };
+        if data.is_explicitly_tracked() {
+            let at = tokio::time::Instant::now().into_std();
+            if let Some(receipt) = self.take_explicit(tag) {
+                let disposition = failure.map_or(
+                    ExplicitPathDisposition::Accepted {
+                        at,
+                        receiver_index: receipt.receiver_index,
+                    },
+                    |failure| match failure {
+                        SendFailure::PathRefused(at) => ExplicitPathDisposition::PathRefused {
+                            at,
+                            receiver_index: receipt.receiver_index,
+                        },
+                        SendFailure::Reason(reason) => ExplicitPathDisposition::Refused { reason },
+                    },
+                );
+                let _ = receipt.reply.send(disposition);
+            }
+            return;
+        }
         let mut state = self.lock();
         let Some(sealed) = state.outstanding.remove(&tag) else {
             return;
         };
         let outcome = match (failure, sealed) {
             (None, Some((peer, bytes))) => SendOutcome::Sent { peer, bytes },
-            (Some(reason), _) => SendOutcome::NotSent { reason },
+            (Some(failure), _) => SendOutcome::NotSent {
+                reason: failure.reason(),
+            },
             // The core reports every tracked datagram sealed before it transmits it.
             (None, None) => SendOutcome::NotSent {
                 reason: reasons::ENCAPSULATE_ERROR,
@@ -333,8 +531,14 @@ impl Receipts {
             let reason = reasons::ENGINE_STOPPED;
             self.post(&mut state, tag, SendOutcome::NotSent { reason });
         }
+        let explicit = std::mem::take(&mut state.explicit);
         drop(state);
         self.permits.close();
+        for receipt in explicit.into_values() {
+            let _ = receipt.reply.send(ExplicitPathDisposition::Refused {
+                reason: reasons::ENGINE_STOPPED,
+            });
+        }
         self.ready.notify_one();
     }
 

@@ -83,6 +83,8 @@ pub fn secret(seed: u8) -> StaticSecret {
 pub struct ScriptState {
     /// Datagrams with these tags fail with an I/O error.
     pub fail: HashSet<u64>,
+    /// Error for an explicitly tracked send.
+    pub fail_explicit: Option<i32>,
     /// A datagram with this tag fails with `BrokenPipe`, and every later call too.
     pub close_on: Option<u64>,
     pub closed: bool,
@@ -197,6 +199,13 @@ impl Wire {
                     *sent += 1;
                     *failed += 1;
                     return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                if data.is_explicitly_tracked()
+                    && let Some(errno) = state.fail_explicit
+                {
+                    *sent += 1;
+                    *failed += 1;
+                    return Err(io::Error::from_raw_os_error(errno));
                 }
                 if value.is_some_and(|v| state.fail.contains(&v)) {
                     *sent += 1;
