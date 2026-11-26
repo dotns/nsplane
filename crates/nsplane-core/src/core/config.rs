@@ -126,6 +126,14 @@ impl Core {
         self.peers.peer(peer).map(Peer::has_session)
     }
 
+    /// The local receiver index of the current sending session. Returns `None` for
+    /// an unknown peer and `Some(None)` for a peer without a usable sending session.
+    pub fn peer_sending_session_index(&self, peer: PeerId) -> Option<Option<u32>> {
+        self.peers
+            .peer(peer)
+            .map(|peer| peer.with_tunnel(nsplane_noise::noise::Tunn::sending_session_index))
+    }
+
     /// The stored (current) path of `peer`, the `path` of its [`Core::peer_stats`]: `None`
     /// for an unknown peer, `Some(None)` for a peer without a path. Reads the peer alone, so
     /// it also is the cheap test for whether a peer exists.

@@ -363,6 +363,14 @@ impl Tunn {
             .is_some_and(|session| !session.is_exhausted())
     }
 
+    /// Our receiver index for the current sending session, if it can send data.
+    pub fn sending_session_index(&self) -> Option<u32> {
+        self.sessions[self.current % N_SESSIONS]
+            .as_ref()
+            .filter(|session| !session.is_exhausted())
+            .and_then(|session| u32::try_from(session.local_index()).ok())
+    }
+
     /// The receiver index of the transport data messages the current session sends (the
     /// index the peer assigned to it); `None` without a current session.
     pub fn remote_index(&self) -> Option<u32> {

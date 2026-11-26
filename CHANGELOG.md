@@ -12,6 +12,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a responder session. Refusals count under `reasons::HANDSHAKE_REPLY_REFUSED`.
 - nsplane and nsplane-core: `rearm_handshake_on` can repeat a pending first contact once
   on a tagged explicit path when the most recent initiation predates the confirmation.
+- nsplane: an explicit-path injection can return a per-command transmission receipt that
+  reports transport acceptance with its monotonic instant and the local WireGuard receiver
+  index, or a local refusal with its reason (no session, output refused). Receipts share the
+  bounded tracked-packet capacity, release their slot when dropped, and use their own
+  identifier space. A transport permission or reachability failure returns a path refusal
+  with its failure instant and sealing session. Local buffer exhaustion uses the generic
+  transport send error.
+- nsplane-core: `PathPolicy::on_session_installed` runs on the core owner before the
+  authenticated path callback of a completed handshake, and `on_authenticated_session`
+  carries the receiver index of the session that decrypted a datagram. Both default to the
+  existing behaviour.
+
+### Fixed
+
+- nsplane-acl: a closed inbound TCP flow admitted through the scoped gate keeps an opaque
+  flow identity. `FlowGate::retire_inbound_tcp` removes exactly that flow after both FINs
+  and a positive local retirement, so a new connection reusing the 4-tuple is evaluated
+  against the current grant at once. `FlowGate::close_inbound_tcp` with `TcpCloseEvidence`
+  advances the close state of an identity flow only from its own connection, so a delayed
+  FIN or RST of a retired connection cannot close its replacement.
 
 ## [0.24.3] - 2026-11-22
 

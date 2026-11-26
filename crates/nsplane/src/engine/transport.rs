@@ -24,7 +24,7 @@ use crate::events::{DROP_TRANSMIT_FULL, DROP_TRANSPORT_CLOSED};
 use crate::handle::TransportStats;
 #[cfg(doc)]
 use crate::io::{PacketSink, PacketSource};
-use crate::tracked::Receipts;
+use crate::tracked::{Receipts, SendFailure};
 use crate::transport::{PathMtuReport, Transport};
 
 /// What a stopped transmit task hands back: its queue and the datagrams of the batch it was
@@ -275,7 +275,7 @@ impl Traffic {
     }
 
     /// Reports the datagram `data`, if tracked, as sent or as not sent for `failure`.
-    pub(super) fn finish_tracked(&self, data: &PacketBuf, failure: Option<&'static str>) {
+    pub(super) fn finish_tracked(&self, data: &PacketBuf, failure: Option<SendFailure>) {
         if data.is_tracked()
             && let Some(receipts) = &self.errors.receipts
         {
@@ -366,17 +366,17 @@ impl TransportSlot {
 
     /// Sends `batch` on the transport without waiting, counting the datagrams it is done
     /// with and the failed ones as the transmit task does; returns how many it is done
-    /// with, and whether the call that was done with the last of those failed it.
+    /// with, and the failure of the last datagram if its transport call refused it.
     /// [`io::ErrorKind::BrokenPipe`] marks the transport closed.
-    pub(super) fn send_now(&mut self, batch: &[Datagram]) -> (usize, bool) {
+    pub(super) fn send_now(&mut self, batch: &[Datagram]) -> (usize, Option<SendFailure>) {
         let mut sent = 0;
-        let mut last_failed = false;
+        let mut failure = None;
         while sent < batch.len() {
             let before = sent;
             let mut failed = 0;
             let Err(e) = (self.try_send)(batch, &mut sent, &mut failed) else {
                 sent = batch.len();
-                last_failed = false;
+                failure = None;
                 break;
             };
             if e.kind() == io::ErrorKind::WouldBlock {
@@ -390,7 +390,7 @@ impl TransportSlot {
             // at most the datagrams the call was done with count as failed.
             sent = sent.max(before + 1).min(batch.len());
             self.traffic.failed(failed.clamp(1, sent - before));
-            last_failed = true;
+            failure = Some(SendFailure::from_transport(&e));
             if e.kind() == io::ErrorKind::BrokenPipe {
                 tracing::debug!("Transport closed for sending");
                 self.closed = true;
@@ -399,7 +399,7 @@ impl TransportSlot {
             tracing::debug!(message = "Transport send error", error = ?e);
         }
         self.traffic.sent(&batch[..sent]);
-        (sent, last_failed)
+        (sent, failure)
     }
 
     /// Stops both tasks and returns every datagram still queued for the transport, oldest

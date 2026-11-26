@@ -78,6 +78,7 @@ pub struct PacketBuf {
     shared: bool,
     /// The receipt marker; see [`is_tracked`](Self::is_tracked).
     tracked: bool,
+    explicit: bool,
 }
 
 impl Clone for PacketBuf {
@@ -90,6 +91,7 @@ impl Clone for PacketBuf {
             tag: self.tag,
             shared: self.shared,
             tracked: false,
+            explicit: false,
         }
     }
 }
@@ -121,6 +123,7 @@ impl PacketBuf {
             tag: None,
             shared: false,
             tracked: false,
+            explicit: false,
         }
     }
 
@@ -150,6 +153,7 @@ impl PacketBuf {
             tag: None,
             shared: true,
             tracked: false,
+            explicit: false,
         })
     }
 
@@ -190,6 +194,20 @@ impl PacketBuf {
     /// Marks or unmarks the packet; see [`is_tracked`](Self::is_tracked).
     pub const fn set_tracked(&mut self, tracked: bool) {
         self.tracked = tracked;
+        self.explicit = false;
+    }
+
+    /// Whether the tracked tag belongs to the explicit receipt namespace.
+    #[doc(hidden)]
+    pub const fn is_explicitly_tracked(&self) -> bool {
+        self.explicit
+    }
+
+    /// Marks this packet with an explicit receipt index.
+    #[doc(hidden)]
+    pub const fn set_explicitly_tracked(&mut self) {
+        self.tracked = true;
+        self.explicit = true;
     }
 
     /// The packet bytes.
@@ -355,6 +373,7 @@ impl PacketPool {
             tag: None,
             shared: false,
             tracked: false,
+            explicit: false,
         }
     }
 
