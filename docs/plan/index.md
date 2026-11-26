@@ -83,3 +83,5 @@ Each plan is a single line linking to its detail file. All detailed information 
 - [x] [**20261125-0248-explicit-path-disposition Report explicit-path transport results**](20261125-0248-explicit-path-disposition.md) `2026-11-25`
 
 - [x] [**20261125-1604-classify-explicit-path-refusals Classify explicit-path send failures**](20261125-1604-classify-explicit-path-refusals.md) `2026-11-25`
+
+- [ ] [**20261125-0033-canonical-release-source Verify the canonical release source**](20261125-0033-canonical-release-source.md) `2026-11-25`
