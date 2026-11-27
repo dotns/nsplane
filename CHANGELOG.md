@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- nsplane-acl: `FlowGate::retire_reset_inbound_tcp` releases an exact inbound
+  TCP authorization with recorded reset evidence after the caller fences old
+  output and retires its connection.
+- nsplane and nsplane-core: `force_handshake_on_egress` carries an opaque tag
+  to transport admission on a single forced initiation.
+
 - nsplane-core: `PathPolicy::handshake_reply` can approve an explicit tagged reply or
   refuse an authenticated initiation before the engine changes the peer's route or opens
   a responder session. Refusals count under `reasons::HANDSHAKE_REPLY_REFUSED`.

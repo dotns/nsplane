@@ -397,7 +397,7 @@ pub(crate) enum Injection {
         Arc<crate::tracked::ExplicitRegistration>,
     ),
     Handshake(PeerId, Option<Path>),
-    HandshakeOn(PeerId, Path),
+    HandshakeOn(PeerId, HandshakeEgress),
 }
 
 pub(crate) type InspectSendingSessions = Box<dyn FnOnce(&dyn Fn(PeerId) -> Option<u32>) + Send>;
@@ -884,7 +884,24 @@ impl EngineHandle {
     /// Sends a handshake initiation to `peer` on `path` now, without changing the peer's
     /// path (see `Core::force_handshake_on`); unknown peers are ignored.
     pub async fn force_handshake_on(&self, peer: PeerId, path: Path) -> Result<(), EngineError> {
-        self.call(|tx| Command::Inject(Injection::HandshakeOn(peer, path), tx))
+        self.force_handshake_on_egress(peer, HandshakeEgress { path, tag: None })
+            .await
+    }
+
+    /// Force one initiation as in [`Self::force_handshake_on`], carrying the
+    /// opaque tag on the buffer handed to the transport's batch send methods.
+    /// The supplied path and tag apply to this initiation. Retries use ordinary
+    /// path selection.
+    ///
+    /// Completion acknowledges command processing. Transport admission and
+    /// delivery happen separately. A queued command may take effect after the
+    /// caller stops waiting.
+    pub async fn force_handshake_on_egress(
+        &self,
+        peer: PeerId,
+        egress: HandshakeEgress,
+    ) -> Result<(), EngineError> {
+        self.call(|tx| Command::Inject(Injection::HandshakeOn(peer, egress), tx))
             .await
     }
 

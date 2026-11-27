@@ -530,6 +530,110 @@ impl Transport for HandshakeTransport {
 }
 
 #[tokio::test]
+async fn forced_handshake_egress_reaches_transport_with_its_tag() {
+    let (send, ingress) = mpsc::unbounded_channel();
+    let (egress, mut recv) = mpsc::channel(8);
+    let transport = HandshakeTransport {
+        ingress: tokio::sync::Mutex::new(ingress),
+        egress,
+    };
+    let stored = Path {
+        transport: transport.id(),
+        addr: addr_b(),
+        ecn: Ecn::NotEct,
+    };
+    let candidate = Path {
+        addr: addr_a(),
+        ecn: Ecn::Ect0,
+        ..stored
+    };
+    let (source, _local, _mtu) = ChannelSource::new(1, 1420);
+    let (sink, _delivered) = ChannelSink::new(1);
+    let engine = EngineBuilder::new(source, sink)
+        .transport(transport)
+        .private_key(secret(1))
+        .build()
+        .unwrap();
+    let handle = engine.handle();
+    let mut events = handle.subscribe().await.unwrap();
+    let remote_key = PublicKey::from(&secret(2));
+    let mut peer = Peer::new(remote_key);
+    peer.path = Some(stored);
+    handle.add_or_update_peer(peer).await.unwrap();
+    let id = handle.peer_id(remote_key).await.unwrap().unwrap();
+    let tag = std::num::NonZeroU64::new(19);
+
+    // The tagged command can start a fresh contact.
+    handle
+        .force_handshake_on_egress(id, HandshakeEgress { path: stored, tag })
+        .await
+        .unwrap();
+    let (sent_to, init) = timeout(WAIT, recv.recv()).await.unwrap().unwrap();
+    assert_eq!(sent_to, stored);
+    assert_eq!(init.tag(), tag);
+    let mut remote = Tunn::new(secret(2), PublicKey::from(&secret(1)), None, None, 0, None);
+    let mut buffer = [0; 148];
+    let TunnResult::WriteToNetwork(response) =
+        remote.decapsulate(None, init.as_packet(), &mut buffer)
+    else {
+        panic!("expected a handshake response");
+    };
+    send.send((stored, PacketBuf::from_packet(response)))
+        .unwrap();
+    expect_event(&mut events, is_handshake).await;
+    let (_, keepalive) = timeout(WAIT, recv.recv()).await.unwrap().unwrap();
+    assert!(matches!(
+        Tunn::parse_incoming_packet(keepalive.as_packet()),
+        Ok(nsplane_core::noise::Packet::PacketData(_))
+    ));
+    assert_eq!(keepalive.tag(), None);
+    let session = handle
+        .with_sending_sessions(move |session| session(id))
+        .await
+        .unwrap()
+        .unwrap();
+
+    // The second force sends another initiation immediately while the first
+    // is still pending. The original sending session remains active.
+    let expected_path = Path {
+        ecn: Ecn::NotEct,
+        ..candidate
+    };
+    for tag in [None, tag] {
+        let egress = HandshakeEgress {
+            path: candidate,
+            tag,
+        };
+        if tag.is_some() {
+            handle.force_handshake_on_egress(id, egress).await.unwrap();
+        } else {
+            handle.force_handshake_on(id, candidate).await.unwrap();
+        }
+        let (sent_to, init) = timeout(WAIT, recv.recv()).await.unwrap().unwrap();
+        assert_eq!(sent_to, expected_path);
+        assert_eq!(init.len(), 148);
+        assert!(matches!(
+            Tunn::parse_incoming_packet(init.as_packet()),
+            Ok(nsplane_core::noise::Packet::HandshakeInit(_))
+        ));
+        assert_eq!(init.tag(), tag);
+        assert!(!init.is_tracked());
+        assert_eq!(
+            handle.peer_stats(id).await.unwrap().unwrap().path,
+            Some(stored)
+        );
+        assert_eq!(
+            handle
+                .with_sending_sessions(move |lookup| lookup(id))
+                .await
+                .unwrap(),
+            Some(session)
+        );
+    }
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn first_contact_handshake_tags_reach_transport_admission() {
     let (send, ingress) = mpsc::unbounded_channel();
     let (egress, mut recv) = mpsc::channel(8);

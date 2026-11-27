@@ -752,6 +752,53 @@ fn tcp_retirement_compares_the_exact_closed_inbound_flow() {
 }
 
 #[test]
+fn reset_retirement_requires_the_exact_marked_inbound_flow() {
+    use super::super::TcpCloseEvidence::Reset;
+
+    let (gate, _) = manual_gate(two_scopes());
+    let scope = ScopeId::from("a");
+    let other_scope = ScopeId::from("b");
+    let selection = select("a");
+    let syn = tcp(REMOTE, LOCAL, 40_000, 443, 0x02);
+    let tuple = nsplane_packet::IpPacket::parse(&syn)
+        .unwrap()
+        .five_tuple()
+        .unwrap();
+    let evaluate = || gate.evaluate_inbound_in_with_tcp_flow(PEER, &syn, &selection);
+    let (opened, original) = evaluate();
+    assert_eq!(opened.decision, granted("in-a"));
+    let original = original.unwrap();
+
+    assert!(!gate.retire_reset_inbound_tcp(&scope, PEER, tuple, &original));
+    assert_eq!(evaluate().1, Some(original.clone()));
+    assert!(gate.close_inbound_tcp(&scope, PEER, tuple, &original, Reset));
+
+    let other = gate
+        .evaluate_inbound_in_with_tcp_flow(OTHER_PEER, &syn, &select("b"))
+        .1
+        .unwrap();
+    assert!(gate.close_inbound_tcp(&other_scope, OTHER_PEER, tuple, &other, Reset));
+    let mut wrong_tuple = tuple;
+    wrong_tuple.src_port += 1;
+    assert!(!gate.retire_reset_inbound_tcp(&other_scope, PEER, tuple, &original));
+    assert!(!gate.retire_reset_inbound_tcp(&scope, OTHER_PEER, tuple, &original));
+    assert!(!gate.retire_reset_inbound_tcp(&scope, PEER, wrong_tuple, &original));
+    assert!(!gate.retire_reset_inbound_tcp(&other_scope, OTHER_PEER, tuple, &original));
+    assert_eq!(evaluate().0.decision, denied(GateReason::ReverseNewFlow));
+    assert!(gate.retire_reset_inbound_tcp(&scope, PEER, tuple, &original));
+
+    let (reopened, replacement) = evaluate();
+    assert_eq!(reopened.decision, granted("in-a"));
+    let replacement = replacement.unwrap();
+    assert_ne!(original, replacement);
+    assert!(gate.close_inbound_tcp(&scope, PEER, tuple, &replacement, Reset));
+    assert!(!gate.retire_reset_inbound_tcp(&scope, PEER, tuple, &original));
+    assert_eq!(evaluate().0.decision, denied(GateReason::ReverseNewFlow));
+    assert!(gate.retire_reset_inbound_tcp(&scope, PEER, tuple, &replacement));
+    assert!(gate.retire_reset_inbound_tcp(&other_scope, OTHER_PEER, tuple, &other));
+}
+
+#[test]
 fn a_reported_reset_closes_without_retirement() {
     use super::super::TcpCloseEvidence::{InitiatorFin, Reset, ResponderFin};
     let scope = open_scope6(GateMode::Enforce);
