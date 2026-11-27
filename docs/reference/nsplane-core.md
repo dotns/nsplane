@@ -8,7 +8,7 @@ It builds on `nsplane-noise` and `nsplane-packet`.
 
 | Part | Entry points | Supporting types |
 |---|---|---|
-| main | `Core` (`with_initiation_clock`, `handle_input`, `handle_datagrams` / `handle_locals`, the `_deferred` forms and `complete_job`, `handle_timeout` / `poll_timeout`, `poll_output`, `inject_inbound` / `inject_outbound` / `inject_outbound_on`, `receive_plaintext`, `force_handshake` / `force_handshake_on` / `rearm_handshake_on`, `route`, `data_path`, `is_remote_index`, `set_peer_pad_limit`, `set_plaintext_egress`, `peer_stats` / `all_peer_stats` / `peer_has_session` / `peer_path`, `unanswered_handshakes` / `total_unanswered_handshakes`, `recycle`, `add_local_identity` / `add_local_identity_on` / `remove_local_identity` / `local_identities`, `peer_id_in`, `set_local_sources`, `route_from`); traits `PathPolicy` (`select`, `handshake_reply`, `on_authenticated`, `observe_every_message`) and `PacketFilter` (`inbound`, `inbound_from`, `outbound`) | `CoreConfig`, `Input`, `Output` (`Transmit`, `Deliver`, `Event`, `Plaintext`, `Tracked`; non-exhaustive), `TrackedOutcome`, `ConfigChange`, `PeerConfig`, `AllowedIp`, `PeerStats` (`new`; non-exhaustive), `Event` (non-exhaustive), `ExpiryCause` (`SessionAge`, `HandshakeTimeout`; non-exhaustive), `Verdict`, `Roam`, `MessageKind`, `HandshakeReply`, `HandshakeEgress`, `HandshakeRearm`, `StandardRoaming`, `CryptoJob`, `LocalIdentityId`, `LocalIdentityInfo`, `reasons` |
+| main | `Core` (`with_initiation_clock`, `handle_input`, `handle_datagrams` / `handle_locals`, the `_deferred` forms and `complete_job`, `handle_timeout` / `poll_timeout`, `poll_output`, `inject_inbound` / `inject_outbound` / `inject_outbound_on`, `receive_plaintext`, `force_handshake` / `force_handshake_on` / `force_handshake_on_egress` / `rearm_handshake_on`, `route`, `data_path`, `is_remote_index`, `set_peer_pad_limit`, `set_plaintext_egress`, `peer_stats` / `all_peer_stats` / `peer_has_session` / `peer_path`, `unanswered_handshakes` / `total_unanswered_handshakes`, `recycle`, `add_local_identity` / `add_local_identity_on` / `remove_local_identity` / `local_identities`, `peer_id_in`, `set_local_sources`, `route_from`); traits `PathPolicy` (`select`, `handshake_reply`, `on_authenticated`, `observe_every_message`) and `PacketFilter` (`inbound`, `inbound_from`, `outbound`) | `CoreConfig`, `Input`, `Output` (`Transmit`, `Deliver`, `Event`, `Plaintext`, `Tracked`; non-exhaustive), `TrackedOutcome`, `ConfigChange`, `PeerConfig`, `AllowedIp`, `PeerStats` (`new`; non-exhaustive), `Event` (non-exhaustive), `ExpiryCause` (`SessionAge`, `HandshakeTimeout`; non-exhaustive), `Verdict`, `Roam`, `MessageKind`, `HandshakeReply`, `HandshakeEgress`, `HandshakeRearm`, `StandardRoaming`, `CryptoJob`, `LocalIdentityId`, `LocalIdentityInfo`, `reasons` |
 
 ## Behavior
 
@@ -52,6 +52,9 @@ Hooks for a caller-driven path ladder, each unused by default:
   session the packet is dropped as `reasons::NO_SESSION` and no handshake starts.
   `force_handshake_on` likewise sends one handshake initiation on an explicit path without
   changing the peer's path (`force_handshake` with a path makes it the peer's path).
+  `force_handshake_on_egress` uses the same force operation with a `HandshakeEgress`.
+  Its tag travels on the initiation's output buffer. Later retries select their egress
+  as usual.
 - `PacketFilter::inbound_from` is what the core calls for every decrypted datagram, with the
   path it arrived on; its default calls `inbound`. A probe responder overrides it to match a
   reply with the exact tuple it probed, or to answer on the path a request came from.

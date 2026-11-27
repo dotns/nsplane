@@ -179,3 +179,5 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261125-1604-classify-explicit-path-refusals Classify explicit-path send failures**](20261125-1604-classify-explicit-path-refusals.md) `P1`
 
 - [ ] [**20261125-0033-canonical-release-source Verify the canonical release source**](20261125-0033-canonical-release-source.md) `P1`
+
+- [-] [**20261127-0451-reset-retirement-tagged-handshake Retire reset flows and tag forced handshakes**](20261127-0451-reset-retirement-tagged-handshake.md) `P1`

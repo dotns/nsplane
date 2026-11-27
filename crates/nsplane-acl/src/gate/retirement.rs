@@ -44,7 +44,8 @@ pub enum TcpCloseEvidence {
 #[derive(Clone, Copy)]
 enum Exact {
     Close(TcpCloseEvidence),
-    Retire,
+    RetireFin,
+    RetireReset,
 }
 
 impl FlowGate {
@@ -68,7 +69,7 @@ impl FlowGate {
     /// been reported. The caller must already have retired its own connection
     /// and drained its output. Any new SYN is evaluated against current policy.
     /// A stale identity, different scope/peer/tuple, half-close or reset leaves
-    /// the flow untouched.
+    /// the flow untouched. Reset retirement uses [`Self::retire_reset_inbound_tcp`].
     pub fn retire_inbound_tcp(
         &self,
         scope: &ScopeId,
@@ -76,7 +77,26 @@ impl FlowGate {
         tuple: FiveTuple,
         flow: &TcpFlowId,
     ) -> bool {
-        self.exact_inbound_tcp(scope, peer, tuple, flow, Exact::Retire)
+        self.exact_inbound_tcp(scope, peer, tuple, flow, Exact::RetireFin)
+    }
+
+    /// Retire the exact live inbound TCP authorization with reset evidence
+    /// recorded through [`Self::close_inbound_tcp`].
+    ///
+    /// Call this after proving that the stack retired the connection and
+    /// fencing any old terminal output for that lifetime. The next SYN on
+    /// the tuple is evaluated against current policy and receives a new flow
+    /// ID if admitted. When left in place, the reset follows the closed tail.
+    ///
+    /// Returns `false` for an unmarked, stale or mismatched lifetime.
+    pub fn retire_reset_inbound_tcp(
+        &self,
+        scope: &ScopeId,
+        peer: PeerId,
+        tuple: FiveTuple,
+        flow: &TcpFlowId,
+    ) -> bool {
+        self.exact_inbound_tcp(scope, peer, tuple, flow, Exact::RetireReset)
     }
 
     fn exact_inbound_tcp(
@@ -140,10 +160,14 @@ impl FlowGate {
                         state.record_tcp_close(close, now, &self.state.counts.timeouts);
                         true
                     }
-                    Exact::Retire => {
-                        let closed = state.close.fin_initiator
-                            && state.close.fin_responder
-                            && !state.close.reset;
+                    Exact::RetireFin | Exact::RetireReset => {
+                        let closed = if matches!(operation, Exact::RetireReset) {
+                            state.close.reset
+                        } else {
+                            state.close.fin_initiator
+                                && state.close.fin_responder
+                                && !state.close.reset
+                        };
                         if closed {
                             family.remove_flow(&key, &self.state.counts);
                         }

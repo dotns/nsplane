@@ -308,7 +308,9 @@ impl Owner {
                 self.inject_on_with_result(peer, path, packet, reply, &registration);
             }
             Injection::Handshake(peer, path) => self.core.force_handshake(peer, path, now),
-            Injection::HandshakeOn(peer, path) => self.core.force_handshake_on(peer, path, now),
+            Injection::HandshakeOn(peer, egress) => {
+                self.core.force_handshake_on_egress(peer, egress, now);
+            }
         }
         self.drain(false);
     }
