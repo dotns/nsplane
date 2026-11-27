@@ -1,6 +1,6 @@
 # 20261127-0451-reset-retirement-tagged-handshake Retire reset flows and tag forced handshakes
 
-- **status**: in-progress
+- **status**: completed
 - **createdAt**: 2026-11-27 04:51
 - **approvedAt**: 2026-11-27
 - **relatedTask**: 20261127-0451-reset-retirement-tagged-handshake
