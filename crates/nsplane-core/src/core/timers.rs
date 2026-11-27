@@ -128,8 +128,20 @@ impl Core {
     /// candidate path. The rest of the handshake (retries included) follows the policy and
     /// the peer's path. Unknown peers are ignored.
     pub fn force_handshake_on(&mut self, peer: PeerId, path: Path, now: Instant) {
+        self.force_handshake_on_egress(peer, HandshakeEgress { path, tag: None }, now);
+    }
+
+    /// Force an initiation as in [`Self::force_handshake_on`] and carry the
+    /// egress tag on that datagram's output buffer. Later retries use the peer's
+    /// ordinary path selection and metadata.
+    pub fn force_handshake_on_egress(
+        &mut self,
+        peer: PeerId,
+        egress: HandshakeEgress,
+        now: Instant,
+    ) {
         self.start_schedule(now);
-        self.initiate(peer, Some(HandshakeEgress { path, tag: None }));
+        self.initiate(peer, Some(egress));
     }
 
     /// Conditionally repeats a pending first contact on the supplied egress.
