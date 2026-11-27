@@ -1006,3 +1006,10 @@ in the workspace gate, and the gateway built against the local `0.25.0-rc.1` pac
 Completed the handshake formatting order follow-up (`20261124-1634-handshake-format-order`). The engine stamps
 initiations with its monotonic clock at successful formatting. The regression
 tests confirm that stale and equal-time confirmations do not spend the budget. The workspace gate and gateway build passed.
+
+## 2026-11-27 04:55 [progress]
+
+Added exact reset retirement for inbound TCP authorizations and optional
+egress metadata on forced handshake initiations. The focused flow and
+transport tests passed. The workspace gate passed with 2,809 tests
+passed and 38 configured skips.
