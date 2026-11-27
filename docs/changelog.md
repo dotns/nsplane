@@ -1011,4 +1011,5 @@ tests confirm that stale and equal-time confirmations do not spend the budget. T
 
 Added exact reset retirement for inbound TCP authorizations and optional
 egress metadata on forced handshake initiations. The focused flow and
-transport tests passed. Workspace verification is pending.
+transport tests passed. The workspace gate passed with 2,809 tests
+passed and 38 configured skips.
