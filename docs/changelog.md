@@ -1013,3 +1013,12 @@ Added exact reset retirement for inbound TCP authorizations and optional
 egress metadata on forced handshake initiations. The focused flow and
 transport tests passed. The workspace gate passed with 2,809 tests
 passed and 38 configured skips.
+
+## 2026-11-29 06:29 [documentation]
+
+Document the admitted Linux UDP test-runner buffer capacity. All 2,809 original
+nonignored cases pass in a matching-kernel owned environment, with 38 original
+ignores and every remaining source gate, including the 17-package Rust 1.95 MSRV
+check. Original host failures remain retained; no production, test, dependency,
+traffic, deadline or host-configuration change is made. PMA task
+`20261129-0124-udp-buffer-qualification`.

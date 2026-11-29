@@ -87,3 +87,5 @@ Each plan is a single line linking to its detail file. All detailed information 
 - [ ] [**20261125-0033-canonical-release-source Verify the canonical release source**](20261125-0033-canonical-release-source.md) `2026-11-25`
 
 - [x] [**20261127-0451-reset-retirement-tagged-handshake Retire reset flows and tag forced handshakes**](20261127-0451-reset-retirement-tagged-handshake.md) `2026-11-27`
+
+- [x] [**20261129-0124-udp-buffer-qualification Diagnose UDP burst and offload qualification failures**](20261129-0124-udp-buffer-qualification.md) `2026-11-29`
