@@ -270,7 +270,14 @@ supported.
 
 ## Quality gates
 
-There is no CI; run the gates locally before pushing (see `docs/decisions/`):
+There is no CI; run the gates locally before pushing (see `docs/decisions/`).
+
+The UDP transport requests 4 MiB socket buffers. Linux may clamp these requests
+at smaller `net.core.rmem_max` and `net.core.wmem_max` limits, which can drop the
+original 512-packet bursts. Run the Linux burst and worker-offload tests in a
+dedicated environment that admits those requests. When qualifying in an isolated
+runner, account for every original test identity and preserve the packet counts,
+deadlines, assertions and configured ignores.
 
 ```bash
 just check          # fmt, clippy for every feature, nextest, doctests, deny, shear, typos, MSRV
