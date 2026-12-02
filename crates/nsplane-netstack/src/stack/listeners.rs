@@ -2,10 +2,11 @@
 
 use std::collections::HashMap;
 
-use smoltcp::iface::{SocketHandle, SocketSet};
+use smoltcp::iface::SocketHandle;
 use smoltcp::socket::tcp;
 
 use super::HANDSHAKE_TIMEOUT;
+use super::tuning::TcpSockets;
 use crate::config::TcpRto;
 use crate::throttle::LogLimit;
 
@@ -39,6 +40,7 @@ pub(super) fn new_tcp_socket(
     let mut socket = tcp::Socket::new(rx_buf, tx_buf);
     if let Some(max) = window_max {
         socket.set_receive_window_scale_for(max);
+        socket.set_send_pacing(true);
     }
     // smoltcp's default 10 ms delayed ACK withholds window updates until expiry, stalling
     // a far sender that filled the receive window (one ack delay per window over a
@@ -64,7 +66,7 @@ pub(super) fn prepare_tcp_listeners(
     demand: &HashMap<u16, usize>,
     allocation_cursor: &mut u16,
     listeners: &mut HashMap<u16, Vec<SocketHandle>>,
-    sockets: &mut SocketSet<'_>,
+    sockets: &mut TcpSockets<'_>,
     pool: Pool,
 ) -> usize {
     let mut held_per_port: HashMap<u16, usize> = HashMap::new();
@@ -168,7 +170,8 @@ pub(super) fn prepare_tcp_listeners(
     }
 
     for (port, target_free) in targets {
-        ensure_tcp_listeners(port, target_free, listeners, sockets, pool);
+        let free = ensure_tcp_listeners(port, target_free, listeners, sockets, pool);
+        refused += target_free.saturating_sub(free);
     }
     refused
 }
@@ -182,9 +185,9 @@ pub(super) fn ensure_tcp_listeners(
     port: u16,
     demand: usize,
     listeners: &mut HashMap<u16, Vec<SocketHandle>>,
-    sockets: &mut SocketSet<'_>,
+    sockets: &mut TcpSockets<'_>,
     pool: Pool,
-) {
+) -> usize {
     let handles = listeners.entry(port).or_default();
     let mut terminal_handles = Vec::new();
     handles.retain(|&handle| {
@@ -229,11 +232,20 @@ pub(super) fn ensure_tcp_listeners(
     }
 
     let handles = listeners.entry(port).or_default();
+    let mut added = 0;
     for _ in 0..add {
-        let mut socket = new_tcp_socket(pool.rx_buffer, pool.tx_buffer, pool.rto, pool.window_max);
-        let _ = socket.listen(port);
-        // Counts from the SYN the socket takes; lifted when its connection is handed out.
-        socket.set_timeout(Some(HANDSHAKE_TIMEOUT));
-        handles.push(sockets.add(socket));
+        let result = sockets.try_add_tcp(pool.rx_buffer + pool.tx_buffer, || {
+            let mut socket =
+                new_tcp_socket(pool.rx_buffer, pool.tx_buffer, pool.rto, pool.window_max);
+            let _ = socket.listen(port);
+            socket.set_timeout(Some(HANDSHAKE_TIMEOUT));
+            Ok(socket)
+        });
+        let Ok(handle) = result else {
+            break;
+        };
+        handles.push(handle);
+        added += 1;
     }
+    free + added
 }

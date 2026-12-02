@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use nsplane::{PacketSink, PacketSource};
 use nsplane_packet::reassembly::{Reassembler, ReassemblyStats};
 use nsplane_packet::{PacketBuf, PeerId};
-use smoltcp::iface::{Config, Interface, SocketSet};
+use smoltcp::iface::{Config, Interface};
 use smoltcp::time::Instant as SmolInstant;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr};
 use tokio::sync::{Notify, mpsc, watch};
@@ -93,10 +93,10 @@ impl NetStack {
         };
         let driver = Driver {
             labels: Labels::new(settings.max_revoked_labels),
+            sockets: super::tuning::TcpSockets::new(settings.tcp_auto_tune.clone(), &stats),
             settings,
             iface,
             device,
-            sockets: SocketSet::new(Vec::new()),
             listeners: HashMap::new(),
             inbound: HashMap::new(),
             allocation_cursor: 0,
@@ -281,7 +281,7 @@ fn virtual_device(settings: &Settings, stats: &Arc<Counters>) -> VirtualDevice {
     };
     let mut device = VirtualDevice::new(settings.mtu, backlog, Arc::clone(stats));
     if auto_tuned {
-        device.reserve_ingress_replies();
+        device.reserve_ingress_replies(MAX_INJECT_PER_ITER + 1);
     }
     device
 }

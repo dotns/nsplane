@@ -15,7 +15,7 @@ use crate::flow::{FlowState, Target};
 use crate::ownership::Registration;
 use crate::tcp::{Dirty, Mark, Progress, Shared, WriteHalf, lock};
 
-use super::tuning::Tuning;
+use super::tuning::{StackBudget, consume_sample};
 use super::{Driver, FULL_PASS_INTERVAL, TCP_IDLE_TIMEOUT};
 
 /// Driver-side state of one connection handed to the application.
@@ -90,7 +90,7 @@ impl Conn {
         socket: &mut tcp::Socket<'_>,
         now: SmolInstant,
         limit: usize,
-        tuning: Option<&mut Tuning<'_>>,
+        tuning: Option<&mut StackBudget>,
     ) -> Bridged {
         // Before anything is read, so that no change falls between the reads and the
         // registration.
@@ -102,6 +102,7 @@ impl Conn {
             self.progress
                 .set_last_ack(u64::try_from(now.total_micros()).unwrap_or(0));
         }
+        let opened_window = tuning.is_some_and(|tuning| self.tune(tuning, socket, now, limit));
         let mut shared = lock(&self.shared);
         if shared.write_half == WriteHalf::Aborted {
             return abort(socket, &mut shared);
@@ -109,9 +110,6 @@ impl Conn {
         if socket.reset_received() && shared.error.is_none() {
             shared.error = Some(io::ErrorKind::ConnectionReset);
         }
-        let opened_window = tuning.is_some_and(|tuning| {
-            tuning.adjust(socket, &mut shared, &mut self.sampled_at, now, limit)
-        });
         preserve_terminal_receive(socket, &mut shared, &mut self.last_activity_at, now);
 
         // smoltcp -> application.
@@ -190,6 +188,31 @@ impl Conn {
             terminal,
             aborting: false,
         }
+    }
+
+    fn tune(
+        &mut self,
+        tuning: &mut StackBudget,
+        socket: &mut tcp::Socket<'_>,
+        now: SmolInstant,
+        limit: usize,
+    ) -> bool {
+        let (queued, consumed) = {
+            let mut shared = lock(&self.shared);
+            if shared.app_dropped || shared.write_half == WriteHalf::Aborted {
+                return false;
+            }
+            let consumed = match (socket.receive_rtt(), shared.app_read.as_mut()) {
+                (Some(rtt), Some(read)) => consume_sample(read, &mut self.sampled_at, now, rtt),
+                _ => 0,
+            };
+            (shared.tx.len(), consumed)
+        };
+        if queued == 0 {
+            tuning.reclaim(socket, now - self.last_activity_at);
+        }
+        tuning.grow_send(socket, queued, limit);
+        tuning.grow_recv(socket, consumed)
     }
 
     /// What a bridge pass would do for the connection now, timeouts aside: `None` at the
@@ -282,7 +305,7 @@ impl Driver {
         label: Option<NonZeroU64>,
     ) -> (Arc<FlowState>, Arc<Mutex<Shared>>) {
         let mut shared = Shared::new(self.settings.stream_buffer);
-        shared.app_read = self.settings.tcp_auto_tune.map(|_| 0);
+        shared.app_read = self.settings.tcp_auto_tune.as_ref().map(|_| 0);
         let shared = Arc::new(Mutex::new(shared));
         let flow = FlowState::new(
             Target::Tcp {
@@ -344,11 +367,8 @@ impl Driver {
                 .count();
             (budget / senders.max(1)).max(usize::from(self.settings.mtu) - 40)
         });
-        let mut tuning = if let Some(config) = self.settings.tcp_auto_tune {
-            Some(Tuning::new(config, self.tcp_buffer_bytes(), &self.stats))
-        } else {
-            None
-        };
+        let tuning = &mut self.sockets.budget;
+        let sockets = &mut self.sockets.set;
         let mut bridge = |handle: SocketHandle, conn: &mut Conn, socket: &mut tcp::Socket<'_>| {
             let bridged = conn.bridge(socket, now, limit, tuning.as_mut());
             sent |= bridged.sent;
@@ -365,11 +385,7 @@ impl Driver {
             self.signalled.visit.clear();
             for (&handle, conn) in &mut self.conns {
                 conn.mark.take();
-                bridge(
-                    handle,
-                    conn,
-                    self.sockets.get_mut::<tcp::Socket<'_>>(handle),
-                );
+                bridge(handle, conn, sockets.get_mut::<tcp::Socket<'_>>(handle));
             }
         } else {
             for handle in self.signalled.visit.drain(..) {
@@ -378,11 +394,7 @@ impl Driver {
                 if let Some(conn) = self.conns.get_mut(&handle)
                     && conn.mark.take()
                 {
-                    bridge(
-                        handle,
-                        conn,
-                        self.sockets.get_mut::<tcp::Socket<'_>>(handle),
-                    );
+                    bridge(handle, conn, sockets.get_mut::<tcp::Socket<'_>>(handle));
                 }
             }
         }

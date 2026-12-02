@@ -1,128 +1,228 @@
-//! Memory admission and buffer growth for opt-in TCP window tuning.
+//! Shared ring accounting and receive/send buffer tuning.
 
-use std::collections::HashMap;
+use std::io;
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use smoltcp::iface::{SocketHandle, SocketSet};
 use smoltcp::socket::{Socket, tcp};
-use smoltcp::time::Instant;
+use smoltcp::time::{Duration, Instant};
 
 use crate::config::TcpAutoTune;
 use crate::stats::Counters;
-use crate::tcp::Shared;
 
-use super::Driver;
+/// Owns both the sockets and their charges. The sockets drop before their ledger.
+pub(super) struct TcpSockets<'a> {
+    pub(super) set: SocketSet<'a>,
+    pub(super) budget: Option<StackBudget>,
+}
 
-impl Driver {
-    pub(super) fn tcp_buffer_bytes(&self) -> usize {
-        // The set owns the rings through the entire socket lifecycle, including
-        // listeners, unaccepted connections and deferred aborts.
-        self.sockets
-            .iter()
-            .map(|(_, socket)| match socket {
+impl<'a> TcpSockets<'a> {
+    pub(super) fn new(config: Option<TcpAutoTune>, stats: &Arc<Counters>) -> Self {
+        Self {
+            set: SocketSet::new(Vec::new()),
+            budget: config.map(|config| StackBudget {
+                config,
+                stats: Arc::clone(stats),
+                used: 0,
+            }),
+        }
+    }
+
+    pub(super) fn try_add_tcp(
+        &mut self,
+        bytes: usize,
+        create: impl FnOnce() -> io::Result<tcp::Socket<'a>>,
+    ) -> io::Result<SocketHandle> {
+        if self
+            .budget
+            .as_mut()
+            .is_some_and(|budget| !budget.reserve(bytes, false))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "TCP socket buffer budget exhausted",
+            ));
+        }
+        match create() {
+            Ok(socket) => Ok(self.set.add(socket)),
+            Err(error) => {
+                if let Some(budget) = self.budget.as_mut() {
+                    budget.release(bytes);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) fn remove(&mut self, handle: SocketHandle) {
+        let socket = self.set.remove(handle);
+        if let Some(budget) = self.budget.as_mut() {
+            let bytes = match &socket {
                 Socket::Tcp(tcp) => tcp.recv_capacity() + tcp.send_capacity(),
                 #[allow(unreachable_patterns)]
                 _ => 0,
-            })
-            .sum()
-    }
-
-    pub(super) fn update_tcp_buffer_gauge(&self) {
-        self.stats
-            .tcp_buffer_bytes
-            .store(self.tcp_buffer_bytes() as u64, Ordering::Relaxed);
-    }
-
-    pub(super) fn listener_memory_limit(&self, demand: &HashMap<u16, usize>) -> usize {
-        let limit = self.settings.listener_pool;
-        match self.settings.tcp_auto_tune {
-            Some(tuning) if !demand.is_empty() => {
-                // Existing pool sockets were already charged. The pool can keep or
-                // reuse those slots and add one slot per pair of initial rings.
-                let used = self.tcp_buffer_bytes();
-                let additional = tuning.budget.saturating_sub(used) / (2 * tuning.start);
-                let held: usize = self.listeners.values().map(Vec::len).sum();
-                limit.min(held.saturating_add(additional))
-            }
-            _ => limit,
+            };
+            drop(socket);
+            budget.release(bytes);
         }
     }
 }
 
-pub(super) struct Tuning<'a> {
-    max: usize,
-    remaining: usize,
-    stats: &'a Counters,
+impl<'a> Deref for TcpSockets<'a> {
+    type Target = SocketSet<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.set
+    }
 }
 
-impl<'a> Tuning<'a> {
-    pub(super) const fn new(config: TcpAutoTune, used: usize, stats: &'a Counters) -> Self {
-        Self {
-            max: config.max,
-            remaining: config.budget.saturating_sub(used),
-            stats,
+impl DerefMut for TcpSockets<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.set
+    }
+}
+
+pub(super) struct StackBudget {
+    config: TcpAutoTune,
+    stats: Arc<Counters>,
+    used: usize,
+}
+
+impl Drop for StackBudget {
+    fn drop(&mut self) {
+        self.release(self.used);
+    }
+}
+
+impl StackBudget {
+    fn reserve(&mut self, bytes: usize, growth: bool) -> bool {
+        let local = self.config.stack_limit.map_or(usize::MAX, |cap| {
+            if growth {
+                cap - 2 * self.config.start
+            } else {
+                cap
+            }
+        });
+        let shared = if growth {
+            self.config.budget.growth_limit()
+        } else {
+            self.config.budget.limit()
+        };
+        if bytes > local.saturating_sub(self.used) || !self.config.budget.reserve(bytes, shared) {
+            return false;
+        }
+        self.used += bytes;
+        self.stats
+            .tcp_buffer_bytes
+            .store(self.used as u64, Ordering::Relaxed);
+        self.stats
+            .tcp_buffer_bytes_peak
+            .fetch_max(self.used as u64, Ordering::Relaxed);
+        true
+    }
+
+    fn release(&mut self, bytes: usize) {
+        self.used -= bytes;
+        self.config.budget.release(bytes);
+        self.stats
+            .tcp_buffer_bytes
+            .store(self.used as u64, Ordering::Relaxed);
+    }
+
+    /// Reclaim idle rings after at least a second and several measured RTTs.
+    pub(super) fn reclaim(&mut self, socket: &mut tcp::Socket<'_>, idle: Duration) {
+        let settle = socket.receive_rtt().map_or(Duration::ZERO, |rtt| rtt * 4);
+        if idle < settle.max(Duration::from_secs(1)) {
+            return;
+        }
+        let before = socket.recv_capacity() + socket.send_capacity();
+        let _ = socket.try_shrink_send_buffer(self.config.start);
+        let _ = socket.try_shrink_recv_buffer(self.config.start);
+        let released = before - socket.recv_capacity() - socket.send_capacity();
+        if released != 0 {
+            self.release(released);
+        }
+    }
+
+    pub(super) fn grow_send(&mut self, socket: &mut tcp::Socket<'_>, queued: usize, limit: usize) {
+        let tx = socket.send_capacity();
+        if queued == 0 || !socket.may_send() || queued + socket.send_queue() < tx {
+            return;
+        }
+        let desired = socket.congestion_window().saturating_mul(2).min(limit);
+        let target = self.growth_target(tx, desired);
+        if target <= tx || !self.reserve(target - tx, true) {
+            return;
+        }
+        if socket.try_grow_send_buffer(target) {
+            self.stats
+                .tcp_tx_capacity_peak
+                .fetch_max(target as u64, Ordering::Relaxed);
+        } else {
+            self.release(target - tx);
         }
     }
 
     /// Returns whether the receive window grew and may need an immediate update.
-    pub(super) fn adjust(
-        &mut self,
-        socket: &mut tcp::Socket<'_>,
-        shared: &mut Shared,
-        sampled_at: &mut Option<Instant>,
-        now: Instant,
-        send_limit: usize,
-    ) -> bool {
-        // Grow only for a backlogged application, in steps with enough headroom
-        // for changes in cwnd between bridge passes.
-        let tx = socket.send_capacity();
-        if !shared.tx.is_empty() && socket.may_send() {
-            let target = socket.congestion_window().saturating_mul(2).min(send_limit);
-            let target = self.target(tx, target);
-            if target > tx
-                && (target == self.max || target - tx >= tx / 4)
-                && socket.try_grow_send_buffer(target)
-            {
-                self.remaining -= socket.send_capacity() - tx;
-                self.stats
-                    .tcp_tx_capacity_peak
-                    .fetch_max(socket.send_capacity() as u64, Ordering::Relaxed);
-            }
-        }
-
+    pub(super) fn grow_recv(&mut self, socket: &mut tcp::Socket<'_>, consumed: usize) -> bool {
         let rx = socket.recv_capacity();
-        let Some(rtt) = socket.measured_rtt() else {
-            return false;
-        };
-        let Some(read) = shared.app_read.as_mut() else {
-            return false;
-        };
-        let since = sampled_at.get_or_insert(now);
-        let elapsed = now - *since;
-        if elapsed < rtt {
+        if !socket.may_recv() || consumed < rx - rx / 4 {
             return false;
         }
-        *since = now;
-        let consumed = std::mem::take(read);
-        // A stale interval can span idle time. Compare consumption per RTT.
-        let per_rtt = (consumed as u64).saturating_mul(rtt.total_micros()) / elapsed.total_micros();
-        let consumed = usize::try_from(per_rtt).unwrap_or(consumed);
-        if shared.app_dropped || !socket.may_recv() || consumed < rx - rx / 4 {
+        let target = self.growth_target(rx, consumed.saturating_mul(2));
+        if target <= rx || !self.reserve(target - rx, true) {
             return false;
         }
-        let target = self.target(rx, consumed.saturating_mul(2));
-        if !socket.try_grow_recv_buffer(target) {
-            return false;
+        let grown = socket.try_grow_recv_buffer(target);
+        let actual = socket.recv_capacity();
+        if actual < target {
+            self.release(target - actual);
         }
-        self.remaining -= socket.recv_capacity() - rx;
-        self.stats
-            .tcp_rx_capacity_peak
-            .fetch_max(socket.recv_capacity() as u64, Ordering::Relaxed);
-        true
+        if grown {
+            self.stats
+                .tcp_rx_capacity_peak
+                .fetch_max(actual as u64, Ordering::Relaxed);
+        }
+        grown
     }
 
-    fn target(&self, current: usize, desired: usize) -> usize {
-        desired
-            .min(self.max)
-            .min(current.saturating_add(self.remaining))
+    fn growth_target(&self, current: usize, desired: usize) -> usize {
+        let local = self
+            .config
+            .stack_limit
+            .map_or(usize::MAX, |cap| cap - 2 * self.config.start);
+        let shared = self
+            .config
+            .budget
+            .growth_limit()
+            .saturating_sub(self.config.budget.used());
+        let room = local.saturating_sub(self.used).min(shared);
+        let target = desired
+            .min(self.config.max)
+            .min(current.saturating_add(room));
+        if target == self.config.max || target.saturating_sub(current) >= current / 4 {
+            target
+        } else {
+            current
+        }
     }
+}
+
+pub(super) fn consume_sample(
+    read: &mut usize,
+    sampled_at: &mut Option<Instant>,
+    now: Instant,
+    rtt: Duration,
+) -> usize {
+    let since = sampled_at.get_or_insert(now);
+    let elapsed = now - *since;
+    if elapsed < rtt {
+        return 0;
+    }
+    *since = now;
+    let consumed = std::mem::take(read);
+    let per_rtt = (consumed as u64).saturating_mul(rtt.total_micros()) / elapsed.total_micros();
+    usize::try_from(per_rtt).unwrap_or(consumed)
 }

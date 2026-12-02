@@ -254,16 +254,19 @@ tail there; 4 MiB ran without drops once the engine and stack queues held 8192 p
 #### Opt-in window auto-tuning
 
 The `window_autotuning` integration tests connect two stacks over a bounded in-process
-carrier with 40 ms of delay in each direction. In simulated time, the fixed 64 KiB
-buffers delivered 6.55 Mbit/s. With a 64 KiB start, a 2.5 MB directional maximum, and
-a 5 MB budget per stack, the run delivered about 197 Mbit/s with zero loss. These
-results describe goodput at the configured RTT in the test carrier.
+carrier with 40 ms of delay in each direction. In simulated time, fixed 64 KiB
+buffers delivered 6.55 Mbit/s. With 64 KiB initial rings, a 2.5 MB directional
+maximum and a 5 MB budget shared by both stacks, tuning delivered 217.35 Mbit/s
+without loss. On a 20 Mbit/s link with a 128 KiB tail-drop queue, fixed and tuned
+runs delivered 6.29 and 17.66 Mbit/s respectively. Tuned senders pace new data
+and reduce the pace when round-trip measurements show queueing.
 
 | Scenario | TCP ring capacity |
 | --- | ---: |
-| Active sender or receiver at peak | 2,565,536 bytes per stack |
-| Receiver that stopped reading | 131,072 bytes |
-| Four concurrent streams with a 640 KiB budget | 655,360 bytes per stack at peak |
+| No loss, both participating stacks at peak | 5,000,000 bytes combined |
+| Receiver that stopped reading before growth | 131,072 bytes |
+| Four concurrent streams with a 640 KiB cap | 637,152 bytes sender, 655,360 bytes receiver at peak |
+| Idle sender after draining | 271,128 to 131,072 bytes |
 
 ### Shaped links
 

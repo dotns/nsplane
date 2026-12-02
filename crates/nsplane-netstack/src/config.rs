@@ -1,11 +1,14 @@
 //! Stack configuration and its normalised form.
 
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use nsplane_packet::reassembly::ReassemblyConfig;
 use smoltcp::time::Duration as SmolDuration;
 
+use crate::TcpMemoryBudget;
 use crate::events::FlowEventsConfig;
 
 /// Default MTU: the WireGuard default for an IPv4 or IPv6 outer path.
@@ -282,19 +285,69 @@ pub struct NetStackConfig {
     pub listener_pool_per_source: Option<usize>,
 }
 
-/// Starting sizes and memory limit for TCP socket rings in one stack.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// TCP socket ring sizes and shared memory budget.
+#[non_exhaustive]
+#[derive(Debug, Clone)]
 pub struct TcpAutoTune {
-    /// Initial capacity of each direction, clamped like the fixed TCP buffer size.
-    pub start: usize,
-    /// Peak capacity per direction. At least `start` and at most the TCP window limit.
-    pub max: usize,
-    /// Total live receive and send ring capacity, including handshakes. A socket
-    /// requires two start buffers. Incoming SYNs are refused and outbound connects
-    /// return [`std::io::ErrorKind::OutOfMemory`] when there is no room for them.
-    /// The budget excludes application stream buffers and packet queues.
-    pub budget: usize,
+    pub(crate) start: usize,
+    pub(crate) max: usize,
+    pub(crate) budget: Arc<TcpMemoryBudget>,
+    pub(crate) stack_limit: Option<usize>,
 }
+
+impl TcpAutoTune {
+    /// Start at 64 KiB and grow to 2.5 MB per direction. The budget includes initial
+    /// rings, handshake rings and growth. It excludes stream buffers and packet queues.
+    ///
+    /// Returns `InvalidInput` if the budget cannot hold two initial rings. Once the
+    /// budget is occupied, incoming SYNs are refused and outbound connects return
+    /// `OutOfMemory` until room is available.
+    pub fn new(budget: Arc<TcpMemoryBudget>) -> io::Result<Self> {
+        Self::with_sizes(budget, 64 * 1024, 2_500_000)
+    }
+
+    /// Use custom initial and maximum ring sizes in bytes. Returns `InvalidInput`
+    /// unless `0 < start <= max <= 65535 << 14` and the initial pair fits the budget.
+    pub fn with_sizes(budget: Arc<TcpMemoryBudget>, start: usize, max: usize) -> io::Result<Self> {
+        if start == 0 || start > max || max > MAX_TCP_BUFFER || 2 * start > budget.limit() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid TCP ring sizes or budget",
+            ));
+        }
+        Ok(Self {
+            start,
+            max,
+            budget,
+            stack_limit: None,
+        })
+    }
+
+    /// Also cap ring bytes within each individual stack. Growth leaves room in
+    /// that cap for one pair of initial rings. Returns `InvalidInput` if that pair
+    /// cannot fit.
+    pub fn with_stack_limit(mut self, limit: usize) -> io::Result<Self> {
+        if limit < 2 * self.start {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "TCP stack limit below initial ring sizes",
+            ));
+        }
+        self.stack_limit = Some(limit);
+        Ok(self)
+    }
+}
+
+impl PartialEq for TcpAutoTune {
+    fn eq(&self, other: &Self) -> bool {
+        self.start == other.start
+            && self.max == other.max
+            && self.stack_limit == other.stack_limit
+            && Arc::ptr_eq(&self.budget, &other.budget)
+    }
+}
+
+impl Eq for TcpAutoTune {}
 
 /// Configuration of transparent mode, see [`NetStackConfig::transparent`].
 ///
@@ -595,24 +648,11 @@ impl Settings {
                 size.clamp(mss, MAX_TCP_BUFFER)
             })
         };
-        let tcp_auto_tune = config.tcp_auto_tune.map(|tuning| {
-            let start = tcp_buffer(Some(tuning.start));
-            TcpAutoTune {
-                start,
-                max: tcp_buffer(Some(tuning.max)).max(start),
-                budget: tuning.budget,
-            }
-        });
-        // Leave room for an aggregate window of ordinary data segments in each
-        // channel, including segments on a path with a smaller MTU. The channels
-        // allocate on demand and still hold senders back at their configured bound.
-        let queued_window = tcp_auto_tune.map_or(1, |tuning| {
-            let segment = usize::from(MIN_MTU) - 60;
-            tuning
-                .budget
-                .div_ceil(segment)
-                .min(tokio::sync::Semaphore::MAX_PERMITS)
-        });
+        let tcp_auto_tune = config.tcp_auto_tune;
+        // One full-size connection window of IPv6-sized data segments per channel.
+        let queued_window = tcp_auto_tune
+            .as_ref()
+            .map_or(1, |tuning| tuning.max.div_ceil(usize::from(mtu) - 60));
         Self {
             v4,
             v6,
@@ -625,8 +665,10 @@ impl Settings {
             stream_buffer: config.stream_buffer.max(1),
             listener_pool: config.listener_pool.max(1),
             tcp_rx_buffer: tcp_auto_tune
+                .as_ref()
                 .map_or_else(|| tcp_buffer(config.tcp_rx_buffer), |t| t.start),
             tcp_tx_buffer: tcp_auto_tune
+                .as_ref()
                 .map_or_else(|| tcp_buffer(config.tcp_tx_buffer), |t| t.start),
             tcp_auto_tune,
             tcp_send_budget: config.tcp_send_budget,

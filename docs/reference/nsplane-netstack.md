@@ -115,21 +115,38 @@ stack with none of these sets no timer and takes no turn until it is woken.
   hold loses its tail when the peer sends it at once (see the field docs and
   [Performance](../performance.md#socket-buffers)). SYNs refused for a full listener pool
   (sized by `NetStackConfig::listener_pool`) are counted in `NetStackStats::syn_refused`.
-- `NetStackConfig::tcp_auto_tune = Some(TcpAutoTune { start, max, budget })` selects
-  on-demand TCP ring growth. Each socket starts with `start` bytes in each direction
-  and offers a receive window scale for `max` in its handshake. After a measured RTT,
-  consumption of at least three quarters of the current receive capacity in a round
-  trip permits growth to twice the consumed bytes per RTT, capped by `max`. A
-  backlogged sender can grow toward twice its congestion window, within `max` and
-  any `tcp_send_budget` share. Rings retain their capacity until the socket is released.
-  The stack accounts for both rings of every socket, including handshakes, against
-  `budget`. If the remaining budget cannot hold both initial rings, incoming connections
-  are refused via the listener pool and outbound connects return `OutOfMemory`.
-  The packet queue capacities become lower bounds and are raised from the aggregate
-  window budget. The driver leaves egress reply space for ingress packets under
-  backpressure. Application stream buffers and packet storage have their own bounds.
-  Inspect `tcp_buffer_bytes`, `tcp_rx_capacity_peak`, and `tcp_tx_capacity_peak` in
-  `NetStackStats`.
+- Set `NetStackConfig::tcp_auto_tune` to `Some(TcpAutoTune::new(shared_budget)?)`
+  to start each TCP ring at 64 KiB and grow as far as 2.5 MB per direction.
+  `TcpAutoTune::with_sizes` selects other initial and maximum sizes.
+  The SYN and SYN-ACK offer the scale for the maximum. The receive ring grows
+  toward twice the application's consumption in one measured RTT when it reads
+  at least three quarters of the current capacity. The socket estimates receive
+  RTT from the delay between a window update granting new credit and the first
+  contiguous data that uses it. A backlogged send ring grows toward twice the
+  congestion window. Optional `tcp_send_budget` still limits queued send bytes.
+  Tuned senders pace new data using RTT and the congestion window. They slow the
+  pace when RTT rises above its recent baseline to limit bursts into shallow queues.
+- Share a single `TcpMemoryBudget::new(limit, admission_reserve)?` across stacks
+  for a node-wide or service-wide budget in bytes. Include at least two initial
+  rings in the admission reserve for each new socket that should fit even when
+  growth uses its entire share. `with_stack_limit` also caps an individual stack
+  and keeps one initial pair outside its local growth limit. The budget includes
+  live and handshake rings. When exhausted, new inbound SYNs are refused and
+  outbound connects return `OutOfMemory`. Idle empty send rings release growth
+  back to the shared budget. Receive rings may release unused capacity above
+  the outstanding advertised window. Ring capacity excludes packet queues,
+  application stream buffers and allocator overhead.
+- Tune carrier headroom with the window. Tuned ingress and egress packet channels
+  each hold at least `max.div_ceil(mtu - 60)` packets. The output backlog has
+  extra reply slots. Locally originated traffic stops before using those slots.
+  Ingress always drains, even under egress backpressure. For a stack attached to
+  the engine, configure `EngineBuilder::queue_capacity` to fit the largest
+  aggregate in-flight burst through its deliver and sink queues. A 2.5 MB window
+  at MTU 1420 needs about 1,839 data packet slots for one flow. Account for active
+  flows sharing the engine and use the effective MSS for smaller path MTUs.
+- Inspect current and peak ring charges with `TcpMemoryBudget::used` and `peak`.
+  Use the stack stats `tcp_buffer_bytes`, `tcp_buffer_bytes_peak`,
+  `tcp_rx_capacity_peak` and `tcp_tx_capacity_peak` for per-stack observations.
 - `NetStackConfig::max_connections` (default `None`) bounds the TCP connections of any
   stack: accepted, mid handshake or opened with `connect_tcp`, until released. At the limit
   the bare SYN of a new connection is answered with a RST and counted in
@@ -310,7 +327,7 @@ stack with none of these sets no timer and takes no turn until it is woken.
 
 ### smoltcp fork
 
-smoltcp is the `dotns/smoltcp` fork (tag `v0.14.0-nsplane.12`, ADR
+smoltcp is the `dotns/smoltcp` fork (tag `v0.14.0-nsplane.13`, ADR
 [2026-10-03-smoltcp-fork](../decisions/2026-10-03-smoltcp-fork.md)): upstream smoltcp `main`
 at `c68ace4` plus the changes below. Upstream smoltcp itself keeps outstanding data under the
 retransmission timer when the peer's window closes (RFC 6298 5.1) and arms the zero-window
@@ -335,9 +352,9 @@ Throughput:
 
 - The TCP/IP checksum sums 64-bit words into two `u128` accumulators (no `unsafe`),
   bit-identical to 0.14's (an equivalence test over lengths 0-2000 at 16 offsets).
-- The advertised right edge of the receive window never moves left: under window scaling
-  the free space is rounded up when rounding down would shrink the edge, with the window end
-  capped at the buffer.
+- Under window scaling, the socket rounds up from current free space when rounding down
+  would move the advertised edge left. Rounding can still retract less than one scale
+  unit. A full ring advertises zero, and the accepted window stays within the buffer.
 - Fast recovery retransmits the next hole on a partial ACK (NewReno, RFC 6582, careful
   variant; Reno and CUBIC `on_partial_ack`).
 - The sender avoids the silly window syndrome (Minshall's variant of Nagle): a sub-MSS
@@ -784,7 +801,7 @@ too: a `match` on it outside the crate needs a wildcard arm.
 | User-space TCP/IP stack | `NetStack::new(NetStackConfig)`, `NetStack::split` as the builder's source and sink | not used | none: the crate is not a dependency of `nsplane` or `nsplane-tun` |
 | Stack reassembly | `NetStackConfig::reassembly = Some(ReassemblyConfig::default())` (64 datagrams, 30 s, 65 535 bytes) | off: fragments are dropped (`unsupported`) | one `Option` check per ingress packet; no reassembler is allocated |
 | TCP socket buffers | `NetStackConfig::tcp_rx_buffer` / `tcp_tx_buffer = Some(bytes)`, clamped to `mtu - 40 ..= 65535 << 14` | `None`: `(mtu - 40) * 512` bytes each | none: the sizes are resolved once when the stack is created |
-| TCP window auto-tuning | `NetStackConfig::tcp_auto_tune = Some(TcpAutoTune { start, max, budget })` | `None` | Rings allocate at start and grow on demand within the per-stack budget. Use `tcp_buffer_bytes` to observe ring memory. |
+| TCP window auto-tuning | `NetStackConfig::tcp_auto_tune = Some(TcpAutoTune::new(shared_budget)?)` | `None` | Rings allocate at start and grow on demand within the shared budget and optional stack cap. Use `tcp_buffer_bytes` to observe ring memory. |
 | TCP RTO bounds | `NetStackConfig::tcp_min_rto` / `tcp_initial_rto = Duration`, whole milliseconds clamped to `1 ms ..= 60 s` | 1 s each (smoltcp's) | none: two setter calls per socket created |
 | Oversize IPv4 UDP sends | `NetStackConfig::udp_allow_fragmentation = true`, with `EngineBuilder::fragmenter` on the stack's engine | off: a packet above the MTU fails with `InvalidInput` | one length comparison per send |
 | TCP abort | `TcpConnection::abort` instead of dropping the connection | drop closes with a FIN | one state compare under the connection's lock and two empty-`Vec` takes per driver turn |

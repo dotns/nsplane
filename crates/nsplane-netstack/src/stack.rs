@@ -10,7 +10,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use nsplane_packet::PacketBuf;
 use nsplane_packet::reassembly::{Reassembler, ReassemblyStats};
-use smoltcp::iface::{Interface, SocketHandle, SocketSet};
+use smoltcp::iface::{Interface, SocketHandle};
 use smoltcp::time::{Duration as SmolDuration, Instant as SmolInstant};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
@@ -116,7 +116,7 @@ struct Driver {
     settings: Settings,
     iface: Interface,
     device: VirtualDevice,
-    sockets: SocketSet<'static>,
+    sockets: tuning::TcpSockets<'static>,
     /// Listener sockets mid handshake.
     inbound: HashMap<SocketHandle, Inbound>,
     /// port -> the sockets this port has open for inbound connections: those in `Listen`
@@ -204,9 +204,6 @@ impl Drop for Driver {
         }
         self.revocations
             .close(&mut self.retiring, &mut self.labels.revoking);
-        self.stats
-            .tcp_buffer_bytes
-            .store(0, std::sync::atomic::Ordering::Relaxed);
         for conn in self.conns.values() {
             conn.release();
         }
@@ -246,7 +243,6 @@ impl Driver {
         };
         self.take_commands();
         self.take_udp_sends();
-        let intake_full = self.device.ingress_headroom() == 0;
 
         // A whole batch is injected before smoltcp runs, so the listener pool must cover
         // every SYN in the batch up front: sizing it against the current state would leave
@@ -256,8 +252,12 @@ impl Driver {
         self.release_inbound();
         let mark = self.position();
         let pool = Pool {
-            limit: self.listener_memory_limit(&demand),
-            window_max: self.settings.tcp_auto_tune.map(|tuning| tuning.max),
+            limit: self.settings.listener_pool,
+            window_max: self
+                .settings
+                .tcp_auto_tune
+                .as_ref()
+                .map(|tuning| tuning.max),
             rx_buffer: self.settings.tcp_rx_buffer(),
             tx_buffer: self.settings.tcp_tx_buffer(),
             rto: self.settings.tcp_rto,
@@ -290,21 +290,9 @@ impl Driver {
             self.preserve_signalled(now);
         }
         self.release_aborted();
-        if self.settings.tcp_auto_tune.is_some() {
-            self.update_tcp_buffer_gauge();
-        }
 
         // 5. Egress, then wait for more work.
-        let backpressured = intake_full || self.device.ingress_headroom() == 0;
-        if !self.flush_egress() {
-            return false;
-        }
-        if backpressured && self.device.ingress_headroom() > 0 {
-            // A previously blocked ingress batch or admission decision can now run.
-            tokio::task::yield_now().await;
-            return true;
-        }
-        self.wait(now).await
+        self.flush_egress() && self.wait(now).await
     }
 
     fn now(&self) -> SmolInstant {
@@ -348,7 +336,7 @@ impl Driver {
     /// at most [`MAX_POLL_DELAY`] ahead, and none at all on a stack with nothing
     /// [`timed`](Self::timed); `false` once the stack must stop.
     async fn wait(&mut self, now: SmolInstant) -> bool {
-        let tx_full = self.device.tx_full();
+        let tx_full = self.device.origin_full();
         let mut delay = if !self.timed() {
             None
         } else if tx_full {
@@ -380,11 +368,10 @@ impl Driver {
             }
         };
         let backlog = !self.device.tx_queue.is_empty();
-        let ingress_ready = self.device.ingress_headroom() > 0;
         let waiting = !self.waiting.is_empty();
         let has_commands = self.commands.is_some();
         let command = tokio::select! {
-            packet = self.ingress.recv(), if ingress_ready => match packet {
+            packet = self.ingress.recv() => match packet {
                 Some(packet) => {
                     self.carried = Some(packet);
                     return true;

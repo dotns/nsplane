@@ -82,9 +82,8 @@ impl Driver {
     #[inline(never)]
     pub(super) fn take_decisions(&mut self, demand: &mut HashMap<u16, usize>) {
         let mut changed = false;
-        while self.device.ingress_headroom() > 0
-            && let Some((decision, key, held, flow)) =
-                self.pending.as_deref_mut().and_then(Pending::next_decision)
+        while let Some((decision, key, held, flow)) =
+            self.pending.as_deref_mut().and_then(Pending::next_decision)
         {
             changed = true;
             if flow.is_revoked() {
