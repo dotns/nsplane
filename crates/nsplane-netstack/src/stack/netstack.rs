@@ -84,7 +84,7 @@ impl NetStack {
         let reassembler = settings.reassembly.clone().map(Reassembler::new);
         let fences = Arc::new(Fences::default());
 
-        let mut device = VirtualDevice::new(settings.mtu, EGRESS_BACKLOG, Arc::clone(&stats));
+        let mut device = virtual_device(&settings, &stats);
         let iface = interface(&settings, &mut device);
         let out = UdpOut {
             tx: udp_tx,
@@ -270,6 +270,20 @@ impl PacketSink for NetStackSink {
     async fn send(&self, packet: PacketBuf, _from: PeerId) -> io::Result<()> {
         self.tx.send(packet).await.map_err(|_| stack_gone())
     }
+}
+
+fn virtual_device(settings: &Settings, stats: &Arc<Counters>) -> VirtualDevice {
+    let auto_tuned = settings.tcp_auto_tune.is_some();
+    let backlog = if auto_tuned {
+        EGRESS_BACKLOG.max(settings.egress_capacity)
+    } else {
+        EGRESS_BACKLOG
+    };
+    let mut device = VirtualDevice::new(settings.mtu, backlog, Arc::clone(stats));
+    if auto_tuned {
+        device.reserve_ingress_replies();
+    }
+    device
 }
 
 /// The pending table and the receiving end of its items, with `Admission::Decide` only.

@@ -84,20 +84,26 @@ impl Driver {
     pub(super) fn ingest_batch(&mut self) -> Option<HashMap<u16, usize>> {
         self.flush_waiting();
         let mut demand = HashMap::new();
-        if let Some(packet) = self.carried.take() {
+        if self.device.ingress_headroom() > 0
+            && let Some(packet) = self.carried.take()
+        {
             self.ingest(packet, &mut demand);
         }
         // Taking the queued packets at once releases their queue slots in one step rather
         // than one per packet. Without a packet the poll registers no waker that matters:
         // `wait` polls the queue again with the driver's own.
-        let mut batch = std::mem::take(&mut self.batch);
-        let taken = self.ingress.poll_recv_many(
-            &mut Context::from_waker(Waker::noop()),
-            &mut batch,
-            MAX_INJECT_PER_ITER,
-        );
-        self.ingest_all(&mut batch, &mut demand);
-        self.batch = batch;
+        let limit = self.device.ingress_headroom().min(MAX_INJECT_PER_ITER);
+        let mut taken = Poll::Pending;
+        if limit > 0 {
+            let mut batch = std::mem::take(&mut self.batch);
+            taken = self.ingress.poll_recv_many(
+                &mut Context::from_waker(Waker::noop()),
+                &mut batch,
+                limit,
+            );
+            self.ingest_all(&mut batch, &mut demand);
+            self.batch = batch;
+        }
         // After the batch, so that a SYN retransmitted in it is absorbed by its entry
         // rather than held anew once the entry is accepted.
         if self.pending.is_some() {
@@ -323,7 +329,7 @@ impl Driver {
     /// Appends a packet the driver answers an ingress packet with to the egress backlog,
     /// or drops and counts it while the backlog is full, as smoltcp's replies.
     pub(super) fn push_reply(&mut self, packet: PacketBuf) {
-        if self.device.tx_full() {
+        if self.device.tx_full() || self.device.ingress_headroom() == 0 {
             return stats::add(&self.stats.egress_full, 1);
         }
         self.device.tx_queue.push_back(packet);

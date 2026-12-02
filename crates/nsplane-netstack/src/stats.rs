@@ -1,8 +1,8 @@
-//! Drop counters.
+//! Stack statistics.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A snapshot of the stack's drop counters, one per reason.
+/// A snapshot of the stack's live gauges and counters.
 ///
 /// Every packet, datagram or connection the stack discards is counted in exactly one
 /// field, except that a packet counted in [`rejected_prefix`](Self::rejected_prefix) is
@@ -17,13 +17,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// [`rejected_connection_limit`](Self::rejected_connection_limit), which counts on every
 /// stack with [`NetStackConfig::max_connections`](crate::NetStackConfig::max_connections). [`events_emitted`](Self::events_emitted) and
 /// [`events_dropped`](Self::events_dropped) count admission events, not packets. Counters
-/// only grow, except the gauge [`pending`](Self::pending).
+/// only grow, except the gauges [`pending`](Self::pending) and [`tcp_buffer_bytes`](Self::tcp_buffer_bytes).
 ///
 /// Fields may be added in any release: read the fields, or compare against
 /// [`Default::default`] with the expected fields assigned.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NetStackStats {
+    /// Total TCP ring capacity in use by an auto-tuned stack, including handshakes.
+    /// Sampled each driver turn. Zero in fixed mode.
+    pub tcp_buffer_bytes: u64,
+    /// Largest receive capacity reached by tuning, in bytes. Zero until first growth.
+    pub tcp_rx_capacity_peak: u64,
+    /// Largest send capacity reached by tuning, in bytes. Zero until first growth.
+    pub tcp_tx_capacity_peak: u64,
+
     /// Ingress packets that are not a parseable IPv4/IPv6 packet, or whose TCP/UDP header
     /// is truncated or inconsistent.
     pub malformed: u64,
@@ -142,6 +150,9 @@ pub struct NetStackStats {
 /// The live counters behind [`NetStackStats`].
 #[derive(Debug, Default)]
 pub(crate) struct Counters {
+    pub(crate) tcp_tx_capacity_peak: AtomicU64,
+    pub(crate) tcp_rx_capacity_peak: AtomicU64,
+    pub(crate) tcp_buffer_bytes: AtomicU64,
     pub(crate) malformed: AtomicU64,
     pub(crate) no_address: AtomicU64,
     pub(crate) unsupported: AtomicU64,
@@ -187,6 +198,9 @@ impl Counters {
     pub(crate) fn snapshot(&self) -> NetStackStats {
         let get = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         NetStackStats {
+            tcp_tx_capacity_peak: get(&self.tcp_tx_capacity_peak),
+            tcp_rx_capacity_peak: get(&self.tcp_rx_capacity_peak),
+            tcp_buffer_bytes: get(&self.tcp_buffer_bytes),
             malformed: get(&self.malformed),
             no_address: get(&self.no_address),
             unsupported: get(&self.unsupported),

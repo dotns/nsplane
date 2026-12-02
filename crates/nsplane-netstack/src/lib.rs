@@ -62,7 +62,7 @@ mod tcp;
 mod throttle;
 mod udp;
 
-pub use config::{Admission, DEFAULT_MTU, MIN_MTU, NetStackConfig, TransparentConfig};
+pub use config::{Admission, DEFAULT_MTU, MIN_MTU, NetStackConfig, TcpAutoTune, TransparentConfig};
 pub use events::{FlowEvent, FlowEventReason, FlowEventsConfig};
 pub use flow::{
     DeliveryOutcome, DeliveryReceipt, FlowContext, FlowControl, RetirementOutcome,

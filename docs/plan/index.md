@@ -89,3 +89,5 @@ Each plan is a single line linking to its detail file. All detailed information 
 - [x] [**20261127-0451-reset-retirement-tagged-handshake Retire reset flows and tag forced handshakes**](20261127-0451-reset-retirement-tagged-handshake.md) `2026-11-27`
 
 - [x] [**20261129-0124-udp-buffer-qualification Diagnose UDP burst and offload qualification failures**](20261129-0124-udp-buffer-qualification.md) `2026-11-29`
+
+- [x] [**20261202-1547-tcp-window-autotuning Tune TCP socket buffers on demand**](20261202-1547-tcp-window-autotuning.md) `2026-12-02`

@@ -1022,3 +1022,10 @@ ignores and every remaining source gate, including the 17-package Rust 1.95 MSRV
 check. Original host failures remain retained; no production, test, dependency,
 traffic, deadline or host-configuration change is made. PMA task
 `20261129-0124-udp-buffer-qualification`.
+
+## 2026-12-02 16:04 [progress]
+
+Completed the opt-in TCP window tuning plan. The controlled 80 ms RTT test
+moved from 6.55 to 197.08 Mbit/s without loss. Stopped-reader and concurrent
+budget tests passed. The default and all-feature reverse dependency suites
+passed with zero retries.
