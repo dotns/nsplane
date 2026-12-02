@@ -21,7 +21,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.25.0-rc.5"
+version = "0.25.0-rc.6"
 edition = "2024"
 rust-version = "1.95"
 authors = ["dotns"]
