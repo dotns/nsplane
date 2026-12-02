@@ -1036,3 +1036,11 @@ Qualified TCP tuning with shared memory accounting, receive-only RTT
 measurement, idle ring reclamation, and ingress independent of egress
 capacity. All deterministic loss comparisons beat their fixed-ring
 controls. The tagged dependency and lockfile passed review verification.
+
+## 2026-12-02 17:13 [progress]
+
+Qualified TCP tuning without a startup warm-up. The fork paces from the
+congestion window and qualifies startup delay over multiple RTT samples.
+The receive tuner filters upper bounds and releases excess receive rings
+while the connection stays open. The existing dependency tag and lockfile
+now select the revised fork.

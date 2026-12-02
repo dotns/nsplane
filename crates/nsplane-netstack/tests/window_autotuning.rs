@@ -11,7 +11,7 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use nsplane::{PacketBuf, PacketSink, PacketSource, PeerId};
@@ -70,6 +70,7 @@ struct Carrier {
     drops: Arc<AtomicUsize>,
     max_flight: usize,
     drop_syn_ack: bool,
+    jitter: bool,
 }
 
 impl Default for Carrier {
@@ -81,6 +82,7 @@ impl Default for Carrier {
             drops: Arc::default(),
             max_flight: 8192,
             drop_syn_ack: false,
+            jitter: false,
         }
     }
 }
@@ -90,6 +92,7 @@ struct Link {
     /// Packets waiting for serialization, excluding propagation.
     queue: VecDeque<(Instant, usize)>,
     queued_bytes: usize,
+    packets: usize,
     capture: bool,
     carrier: Carrier,
 }
@@ -110,7 +113,10 @@ impl Link {
                 .store(tcp.window(), Ordering::Relaxed);
             self.carrier.rx_ack.store(tcp.ack(), Ordering::Relaxed);
         }
-        let delay = Duration::from_millis(self.carrier.delay_ms.load(Ordering::Relaxed));
+        self.packets += 1;
+        let jitter =
+            u64::from(self.carrier.jitter && self.capture && self.packets.is_multiple_of(23)) * 24;
+        let delay = Duration::from_millis(self.carrier.delay_ms.load(Ordering::Relaxed) + jitter);
         match &mut self.loss {
             Loss::Random {
                 per_mille,
@@ -229,6 +235,7 @@ fn link_stacks(
             loss,
             queue: VecDeque::new(),
             queued_bytes: 0,
+            packets: 0,
             capture: false,
             carrier: carrier.clone(),
         },
@@ -241,6 +248,7 @@ fn link_stacks(
             loss: reverse,
             queue: VecDeque::new(),
             queued_bytes: 0,
+            packets: 0,
             capture: true,
             carrier: carrier.clone(),
         },
@@ -460,7 +468,10 @@ async fn compare_tail_drop() -> TestResult {
     // Compare both modes on the same serialization rate and byte queue.
     let (fixed, _, _) = goodput(None, Loss::TailDrop).await?;
     let (tuned, _, _) = goodput(Some(BUDGET), Loss::TailDrop).await?;
-    assert!(tuned >= fixed, "tail drop: {tuned:.2} < {fixed:.2} Mbit/s");
+    assert!(
+        tuned >= fixed.max(17.655),
+        "tail drop: {tuned:.2} Mbit/s (fixed {fixed:.2})"
+    );
     Ok(())
 }
 
@@ -721,5 +732,146 @@ async fn blocking_carriers_keep_ingress_moving_under_bidirectional_pressure() ->
         tokio::try_join!(bulk, udp)
     })
     .await??;
+    Ok(())
+}
+
+async fn startup_times(
+    tuning: Option<TcpAutoTune>,
+    jitter: bool,
+) -> Result<[Duration; 2], Box<dyn std::error::Error>> {
+    const PREFIX: usize = 128 * 1024;
+    const REST: usize = 1_000_000 - PREFIX;
+    let carrier = Carrier {
+        jitter,
+        ..Carrier::default()
+    };
+    let Pair {
+        client,
+        server,
+        mut tasks,
+    } = pair([tuning.clone(), tuning], Loss::None, &carrier);
+    let start = Instant::now();
+    let writer = client
+        .connect_tcp(SocketAddr::new(SERVER.into(), PORT))
+        .await?;
+    tasks.spawn(write_bulk(writer));
+    let mut reader = next_connection(&mut server.incoming_tcp()).await?;
+    timeout(
+        Duration::from_secs(10),
+        read_bytes(&mut reader, PREFIX / CHUNK.len()),
+    )
+    .await??;
+    let prefix_time = start.elapsed();
+    timeout(Duration::from_secs(10), async {
+        read_bytes(&mut reader, REST / CHUNK.len()).await?;
+        let mut tail = vec![0; REST % CHUNK.len()];
+        reader.read_exact(&mut tail).await?;
+        assert_eq!(tail, CHUNK[..tail.len()]);
+        Ok::<(), io::Error>(())
+    })
+    .await??;
+    Ok([prefix_time, start.elapsed()])
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_mb_matches_fixed_without_warmup() -> TestResult {
+    for jitter in [false, true] {
+        let fixed = startup_times(None, jitter).await?;
+        let tuned = startup_times(Some(tuned(BUDGET)?), jitter).await?;
+        println!(
+            "startup (jitter {jitter}): 128 KiB fixed {:?}, tuned {:?}; 1 MB fixed {:?}, tuned {:?}",
+            fixed[0], tuned[0], fixed[1], tuned[1],
+        );
+        assert!(tuned[1] <= fixed[1]);
+    }
+    Ok(())
+}
+
+async fn write_moderately(writer: &mut TcpConnection) -> io::Result<()> {
+    // 12,500 bytes every 20 ms is 5 Mbit/s. The path RTT is 20 ms.
+    loop {
+        writer.write_all(&CHUNK[..12_500]).await?;
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn moderate_receive_only_flow_stays_small() -> TestResult {
+    let carrier = Carrier::default();
+    carrier.delay_ms.store(10, Ordering::Relaxed);
+    let Pair {
+        client,
+        server,
+        mut tasks,
+    } = link_stacks(
+        stack(CLIENT, None, MAX),
+        stack(SERVER, Some(tuned(BUDGET)?), START),
+        Loss::None,
+        &carrier,
+    );
+    let mut writer = client
+        .connect_tcp(SocketAddr::new(SERVER.into(), PORT))
+        .await?;
+    tasks.spawn(async move { write_moderately(&mut writer).await });
+    let reader = next_connection(&mut server.incoming_tcp()).await?;
+    tasks.spawn(read_bulk(reader));
+    sleep(Duration::from_secs(60)).await;
+    let stats = server.stats();
+    println!(
+        "moderate receiver peak {}, rings at end {}",
+        stats.tcp_rx_capacity_peak, stats.tcp_buffer_bytes
+    );
+    assert_eq!(stats.tcp_buffer_bytes, (2 * START) as u64);
+    assert_eq!(stats.tcp_rx_capacity_peak, 0);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn grown_receiver_reclaims_during_moderate_transfer() -> TestResult {
+    let carrier = Carrier::default();
+    let Pair {
+        client,
+        server,
+        mut tasks,
+    } = link_stacks(
+        stack(CLIENT, None, MAX),
+        stack(SERVER, Some(tuned(BUDGET)?), START),
+        Loss::None,
+        &carrier,
+    );
+    let mut writer = client
+        .connect_tcp(SocketAddr::new(SERVER.into(), PORT))
+        .await?;
+    let slow = Arc::new(AtomicBool::new(false));
+    let sender_slow = Arc::clone(&slow);
+    tasks.spawn(async move {
+        while !sender_slow.load(Ordering::Relaxed) {
+            writer.write_all(&CHUNK).await?;
+        }
+        write_moderately(&mut writer).await
+    });
+    let mut reader = next_connection(&mut server.incoming_tcp()).await?;
+    timeout(Duration::from_secs(8), async {
+        while server.stats().tcp_rx_capacity_peak < 1_000_000 {
+            read_bytes(&mut reader, 1).await?;
+        }
+        Ok::<(), io::Error>(())
+    })
+    .await??;
+    slow.store(true, Ordering::Relaxed);
+    carrier.delay_ms.store(10, Ordering::Relaxed);
+    let peak = server.stats().tcp_rx_capacity_peak;
+    tasks.spawn(read_bulk(reader));
+    sleep(Duration::from_secs(5)).await;
+    let after_transition = server.stats().tcp_rx_capacity_peak;
+    sleep(Duration::from_secs(25)).await;
+    let stats = server.stats();
+    println!(
+        "moderated grown receiver: {peak} rx bytes, {} total rings at end",
+        stats.tcp_buffer_bytes
+    );
+    assert!((2 * START..=3 * START).contains(&usize::try_from(stats.tcp_buffer_bytes)?));
+    assert_eq!(stats.tcp_rx_capacity_peak, after_transition);
+    assert!(tasks.try_join_next().is_none());
     Ok(())
 }

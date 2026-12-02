@@ -93,3 +93,5 @@ Each plan is a single line linking to its detail file. All detailed information 
 - [x] [**20261202-1547-tcp-window-autotuning Tune TCP socket buffers on demand**](20261202-1547-tcp-window-autotuning.md) `2026-12-02`
 
 - [x] [**20261202-1620-tcp-window-review Qualify TCP tuning for shared deployment**](20261202-1620-tcp-window-review.md) `2026-12-02`
+
+- [x] [**20261202-1654-tcp-tuning-performance Qualify TCP tuning startup and receive reclaim**](20261202-1654-tcp-tuning-performance.md) `2026-12-02`

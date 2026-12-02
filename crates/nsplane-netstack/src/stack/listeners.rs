@@ -40,6 +40,7 @@ pub(super) fn new_tcp_socket(
     let mut socket = tcp::Socket::new(rx_buf, tx_buf);
     if let Some(max) = window_max {
         socket.set_receive_window_scale_for(max);
+        socket.set_receive_timestamps(true);
         socket.set_send_pacing(true);
     }
     // smoltcp's default 10 ms delayed ACK withholds window updates until expiry, stalling
