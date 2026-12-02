@@ -649,10 +649,10 @@ impl Settings {
             })
         };
         let tcp_auto_tune = config.tcp_auto_tune;
-        // One full-size connection window of IPv6-sized data segments per channel.
+        // One connection window per channel, allowing for IPv6 and TCP timestamps.
         let queued_window = tcp_auto_tune
             .as_ref()
-            .map_or(1, |tuning| tuning.max.div_ceil(usize::from(mtu) - 60));
+            .map_or(1, |tuning| tuning.max.div_ceil(usize::from(mtu) - 60 - 12));
         Self {
             v4,
             v6,

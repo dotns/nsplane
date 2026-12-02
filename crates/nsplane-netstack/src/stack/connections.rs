@@ -28,6 +28,7 @@ pub(super) struct Conn {
     /// The socket's send queue at the end of the previous bridge pass.
     pub(super) queued: usize,
     pub(super) sampled_at: Option<SmolInstant>,
+    pub(super) low_recv_usage: Option<(SmolInstant, usize)>,
     /// `close()` was called on the socket.
     pub(super) local_closed: bool,
     pub(super) last_activity_at: SmolInstant,
@@ -204,15 +205,38 @@ impl Conn {
             }
             let consumed = match (socket.receive_rtt(), shared.app_read.as_mut()) {
                 (Some(rtt), Some(read)) => consume_sample(read, &mut self.sampled_at, now, rtt),
-                _ => 0,
+                _ => None,
             };
             (shared.tx.len(), consumed)
         };
         if queued == 0 {
-            tuning.reclaim(socket, now - self.last_activity_at);
+            tuning.reclaim_send(socket, now - self.last_activity_at);
         }
         tuning.grow_send(socket, queued, limit);
-        tuning.grow_recv(socket, consumed)
+        if let Some(target) = socket.recv_reclaim_target() {
+            if consumed.is_some_and(|used| used >= target - target / 4) {
+                socket.cancel_recv_reclaim();
+                self.low_recv_usage = None;
+                return true;
+            }
+            tuning.reclaim_recv(socket, target);
+        } else if let Some(used) = consumed {
+            if used < socket.recv_capacity() / 4 {
+                let (since, peak) = self.low_recv_usage.get_or_insert((now, 0));
+                *peak = (*peak).max(used);
+                let settle = socket
+                    .receive_rtt()
+                    .map_or(SmolDuration::ZERO, |rtt| rtt * 8);
+                if now - *since >= settle.max(SmolDuration::from_secs(1)) {
+                    tuning.reclaim_recv(socket, 2 * *peak);
+                    self.low_recv_usage = None;
+                }
+            } else {
+                self.low_recv_usage = None;
+                return tuning.grow_recv(socket, used);
+            }
+        }
+        false
     }
 
     /// What a bridge pass would do for the connection now, timeouts aside: `None` at the

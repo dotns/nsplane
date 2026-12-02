@@ -120,12 +120,16 @@ stack with none of these sets no timer and takes no turn until it is woken.
   `TcpAutoTune::with_sizes` selects other initial and maximum sizes.
   The SYN and SYN-ACK offer the scale for the maximum. The receive ring grows
   toward twice the application's consumption in one measured RTT when it reads
-  at least three quarters of the current capacity. The socket estimates receive
-  RTT from the delay between a window update granting new credit and the first
-  contiguous data that uses it. A backlogged send ring grows toward twice the
-  congestion window. Optional `tcp_send_budget` still limits queued send bytes.
-  Tuned senders pace new data using RTT and the congestion window. They slow the
-  pace when RTT rises above its recent baseline to limit bursts into shallow queues.
+  at least three quarters of the current capacity. With TCP timestamps negotiated,
+  the receive tuner keeps the minimum RTT from distinct timestamp echoes in its
+  observation window. Otherwise it times newly granted credit and keeps the
+  minimum, allowing a higher estimate only after repeated flights pause while
+  spending the old window. A backlogged send ring grows toward twice the congestion
+  window. Optional `tcp_send_budget` still limits queued send bytes.
+  Tuned senders pace at twice the congestion window divided by smoothed RTT in
+  regular slow start, and at 1.2 times that rate in conservative startup and
+  congestion avoidance. Startup uses consecutive RTT rounds with multiple
+  samples to detect sustained queueing.
 - Share a single `TcpMemoryBudget::new(limit, admission_reserve)?` across stacks
   for a node-wide or service-wide budget in bytes. Include at least two initial
   rings in the admission reserve for each new socket that should fit even when
@@ -133,16 +137,23 @@ stack with none of these sets no timer and takes no turn until it is woken.
   and keeps one initial pair outside its local growth limit. The budget includes
   live and handshake rings. When exhausted, new inbound SYNs are refused and
   outbound connects return `OutOfMemory`. Idle empty send rings release growth
-  back to the shared budget. Receive rings may release unused capacity above
-  the outstanding advertised window. Ring capacity excludes packet queues,
-  application stream buffers and allocator overhead.
+  back to the shared budget. After a period of low receive usage, the stack
+  caps future credit. It releases the excess receive capacity once the peer
+  spends the old grant and the ring and reassembly buffer are empty. A peer
+  that stays silent can retain previously granted capacity. Ring capacity
+  excludes packet queues, application stream buffers and allocator overhead.
 - Tune carrier headroom with the window. Tuned ingress and egress packet channels
-  each hold at least `max.div_ceil(mtu - 60)` packets. The output backlog has
-  extra reply slots. Locally originated traffic stops before using those slots.
+  each hold at least `max.div_ceil(mtu - 72)` packets, allowing for IPv6
+  and timestamps. The output backlog is at least the egress channel depth
+  and adds 257 reply slots. At 2.5 MB and MTU 1420 with default floors, those
+  three queues hold up to 5,822 packets per tuned stack. Their storage grows
+  on demand and is outside the shared TCP ring budget. Bound the number of
+  participating stacks and account for higher configured floors when sizing
+  node memory. Locally originated traffic stops before using those slots.
   Ingress always drains, even under egress backpressure. For a stack attached to
   the engine, configure `EngineBuilder::queue_capacity` to fit the largest
   aggregate in-flight burst through its deliver and sink queues. A 2.5 MB window
-  at MTU 1420 needs about 1,839 data packet slots for one flow. Account for active
+  at MTU 1420 needs about 1,855 data packet slots for one flow. Account for active
   flows sharing the engine and use the effective MSS for smaller path MTUs.
 - Inspect current and peak ring charges with `TcpMemoryBudget::used` and `peak`.
   Use the stack stats `tcp_buffer_bytes`, `tcp_buffer_bytes_peak`,

@@ -131,18 +131,15 @@ impl StackBudget {
             .store(self.used as u64, Ordering::Relaxed);
     }
 
-    /// Reclaim idle rings after at least a second and several measured RTTs.
-    pub(super) fn reclaim(&mut self, socket: &mut tcp::Socket<'_>, idle: Duration) {
+    /// Reclaim an idle send ring after at least a second and several RTTs.
+    pub(super) fn reclaim_send(&mut self, socket: &mut tcp::Socket<'_>, idle: Duration) {
         let settle = socket.receive_rtt().map_or(Duration::ZERO, |rtt| rtt * 4);
         if idle < settle.max(Duration::from_secs(1)) {
             return;
         }
-        let before = socket.recv_capacity() + socket.send_capacity();
-        let _ = socket.try_shrink_send_buffer(self.config.start);
-        let _ = socket.try_shrink_recv_buffer(self.config.start);
-        let released = before - socket.recv_capacity() - socket.send_capacity();
-        if released != 0 {
-            self.release(released);
+        let before = socket.send_capacity();
+        if socket.try_shrink_send_buffer(self.config.start) {
+            self.release(before - socket.send_capacity());
         }
     }
 
@@ -188,6 +185,13 @@ impl StackBudget {
         grown
     }
 
+    pub(super) fn reclaim_recv(&mut self, socket: &mut tcp::Socket<'_>, target: usize) {
+        let before = socket.recv_capacity();
+        if socket.try_shrink_recv_buffer(target.max(self.config.start)) {
+            self.release(before - socket.recv_capacity());
+        }
+    }
+
     fn growth_target(&self, current: usize, desired: usize) -> usize {
         let local = self
             .config
@@ -215,14 +219,14 @@ pub(super) fn consume_sample(
     sampled_at: &mut Option<Instant>,
     now: Instant,
     rtt: Duration,
-) -> usize {
+) -> Option<usize> {
     let since = sampled_at.get_or_insert(now);
     let elapsed = now - *since;
     if elapsed < rtt {
-        return 0;
+        return None;
     }
     *since = now;
     let consumed = std::mem::take(read);
     let per_rtt = (consumed as u64).saturating_mul(rtt.total_micros()) / elapsed.total_micros();
-    usize::try_from(per_rtt).unwrap_or(consumed)
+    Some(usize::try_from(per_rtt).unwrap_or(consumed))
 }

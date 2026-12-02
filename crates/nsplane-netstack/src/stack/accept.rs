@@ -228,6 +228,7 @@ impl Driver {
                 progress: Arc::clone(&progress),
                 queued: 0,
                 sampled_at: None,
+                low_recv_usage: None,
                 terminal,
                 local_closed: false,
                 last_activity_at: now,

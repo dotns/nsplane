@@ -255,18 +255,20 @@ tail there; 4 MiB ran without drops once the engine and stack queues held 8192 p
 
 The `window_autotuning` integration tests connect two stacks over a bounded in-process
 carrier with 40 ms of delay in each direction. In simulated time, fixed 64 KiB
-buffers delivered 6.55 Mbit/s. With 64 KiB initial rings, a 2.5 MB directional
-maximum and a 5 MB budget shared by both stacks, tuning delivered 217.35 Mbit/s
-without loss. On a 20 Mbit/s link with a 128 KiB tail-drop queue, fixed and tuned
-runs delivered 6.29 and 17.66 Mbit/s respectively. Tuned senders pace new data
-and reduce the pace when round-trip measurements show queueing.
+buffers delivered 6.55 Mbit/s and tuned stacks delivered 187.61 Mbit/s without loss.
+Tuned stacks use 64 KiB initial rings, a 2.5 MB directional maximum and a 5 MB
+shared ring budget. On a 20 Mbit/s link with a 128 KiB tail-drop queue, fixed
+and tuned goodput were 6.29 and 19.14 Mbit/s. Tuned senders pace from the
+congestion window and select conservative startup after repeated RTT samples show queueing.
 
-| Scenario | TCP ring capacity |
-| --- | ---: |
-| No loss, both participating stacks at peak | 5,000,000 bytes combined |
-| Receiver that stopped reading before growth | 131,072 bytes |
-| Four concurrent streams with a 640 KiB cap | 637,152 bytes sender, 655,360 bytes receiver at peak |
-| Idle sender after draining | 271,128 to 131,072 bytes |
+| Startup from connect | Fixed 64 KiB | Tuned |
+| --- | ---: | ---: |
+| First 1 MB, no jitter | 1.640 s | 1.012 s |
+| First 1 MB, periodic 24 ms return-path jitter | 2.088 s | 1.251 s |
+
+A 5 Mbit/s flow at 20 ms RTT held a 64 KiB receive ring for 60 seconds. Another
+connection grew beyond 1 MB under load, then reclaimed down to 64 KiB during
+a 5 Mbit/s phase while remaining open.
 
 ### Shaped links
 

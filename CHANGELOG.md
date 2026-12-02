@@ -10,8 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - nsplane-netstack: opt-in TCP receive window and send buffer auto-tuning with a shared
   ring memory budget, window-derived packet queues, and buffer usage statistics.
   The budget includes admission headroom and idle
-  ring reclamation. Receive credit measures RTT on one-way streams, and tuned
-  senders pace new data to limit shallow-queue losses.
+  ring reclamation. Receive RTT uses minimum samples from timestamp echoes or
+  receive credit. Startup pacing follows the congestion window and uses multiple
+  RTT samples to qualify sustained queueing.
 
 - nsplane-acl: `FlowGate::retire_reset_inbound_tcp` releases an exact inbound
   TCP authorization with recorded reset evidence after the caller fences old
