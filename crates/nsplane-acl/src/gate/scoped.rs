@@ -1,15 +1,17 @@
 //! Scope-qualified decisions: [`FlowGate::evaluate_inbound_in`] and
-//! [`FlowGate::evaluate_outbound_in`].
+//! [`FlowGate::evaluate_outbound_in`], and exact scoped flow lookup.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::net::IpAddr;
 use std::sync::atomic::Ordering;
 
-use nsplane_packet::PeerId;
+use nsplane_packet::{FiveTuple, PeerId, protocol};
 use thiserror::Error;
 
+use super::addr::GateAddr;
 use super::config::ScopeId;
-use super::state::FlowState;
-use super::{FlowGate, GateDecision, GateReason, PacketDirection, TcpFlowId};
+use super::state::{FlowKey, FlowState, Lookup};
+use super::{FlowGate, GateDecision, GateReason, LiveFlow, PacketDirection, TcpFlowId};
 use crate::rules::RuleId;
 
 /// One scope, or a non-empty set of scopes, a scoped decision is valid for.
@@ -216,6 +218,80 @@ impl FlowGate {
         selection: &ScopeSelection,
     ) -> ScopedDecision {
         self.evaluate_in(PacketDirection::Outbound, peer, packet, selection, None)
+    }
+
+    /// Find and refresh the live TCP or UDP flow for the exact `scope` and
+    /// `peer`. The tuple is oriented as an inbound packet (remote source,
+    /// local destination), regardless of which side initiated the flow.
+    ///
+    /// Looks up one key in the peer's shard and retries across a concurrent
+    /// policy publication. A missing or expired flow yields `None`, without
+    /// admitting new state or evaluating whether a packet is allowed.
+    #[must_use]
+    pub fn find_flow_in(
+        &self,
+        scope: &ScopeId,
+        peer: PeerId,
+        tuple: FiveTuple,
+    ) -> Option<LiveFlow> {
+        if !matches!(tuple.protocol, protocol::TCP | protocol::UDP) {
+            return None;
+        }
+        match (tuple.src, tuple.dst) {
+            (IpAddr::V4(remote), IpAddr::V4(local)) => {
+                self.find_flow_in_family(scope, peer, tuple, remote, local)
+            }
+            (IpAddr::V6(remote), IpAddr::V6(local)) => {
+                self.find_flow_in_family(scope, peer, tuple, remote, local)
+            }
+            _ => None,
+        }
+    }
+
+    fn find_flow_in_family<A: GateAddr>(
+        &self,
+        scope: &ScopeId,
+        peer: PeerId,
+        tuple: FiveTuple,
+        remote_ip: A,
+        local_ip: A,
+    ) -> Option<LiveFlow> {
+        let now = (self.clock)();
+        let counts = &self.state.counts;
+        loop {
+            let found = self.snapshot.read(|snapshot| {
+                let mut shard = self.lock_shard(snapshot, peer)?;
+                let Some(&slot) = snapshot.slots.get(scope) else {
+                    return Some(None);
+                };
+                let key = FlowKey {
+                    slot,
+                    peer,
+                    remote_ip,
+                    local_ip,
+                    protocol: tuple.protocol,
+                    remote_port: tuple.src_port,
+                    local_port: tuple.dst_port,
+                };
+                let flow = shard
+                    .family::<A>()
+                    .with_live_flow(&key, now, counts, |flow| {
+                        flow.touch::<A>(key.protocol, now, &counts.timeouts);
+                        LiveFlow {
+                            scope: scope.clone(),
+                            rule: flow.rule.clone(),
+                            enforced: flow.enforced,
+                        }
+                    });
+                Some(match flow {
+                    Lookup::Found(live) => Some(live),
+                    Lookup::Missing => None,
+                })
+            });
+            if let Some(found) = found {
+                return found;
+            }
+        }
     }
 
     /// Evaluate, count and report one packet for `selection`. A packet of
