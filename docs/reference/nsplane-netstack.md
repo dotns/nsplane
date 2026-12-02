@@ -115,6 +115,21 @@ stack with none of these sets no timer and takes no turn until it is woken.
   hold loses its tail when the peer sends it at once (see the field docs and
   [Performance](../performance.md#socket-buffers)). SYNs refused for a full listener pool
   (sized by `NetStackConfig::listener_pool`) are counted in `NetStackStats::syn_refused`.
+- `NetStackConfig::tcp_auto_tune = Some(TcpAutoTune { start, max, budget })` selects
+  on-demand TCP ring growth. Each socket starts with `start` bytes in each direction
+  and offers a receive window scale for `max` in its handshake. After a measured RTT,
+  consumption of at least three quarters of the current receive capacity in a round
+  trip permits growth to twice the consumed bytes per RTT, capped by `max`. A
+  backlogged sender can grow toward twice its congestion window, within `max` and
+  any `tcp_send_budget` share. Rings retain their capacity until the socket is released.
+  The stack accounts for both rings of every socket, including handshakes, against
+  `budget`. If the remaining budget cannot hold both initial rings, incoming connections
+  are refused via the listener pool and outbound connects return `OutOfMemory`.
+  The packet queue capacities become lower bounds and are raised from the aggregate
+  window budget. The driver leaves egress reply space for ingress packets under
+  backpressure. Application stream buffers and packet storage have their own bounds.
+  Inspect `tcp_buffer_bytes`, `tcp_rx_capacity_peak`, and `tcp_tx_capacity_peak` in
+  `NetStackStats`.
 - `NetStackConfig::max_connections` (default `None`) bounds the TCP connections of any
   stack: accepted, mid handshake or opened with `connect_tcp`, until released. At the limit
   the bare SYN of a new connection is answered with a RST and counted in
@@ -769,6 +784,7 @@ too: a `match` on it outside the crate needs a wildcard arm.
 | User-space TCP/IP stack | `NetStack::new(NetStackConfig)`, `NetStack::split` as the builder's source and sink | not used | none: the crate is not a dependency of `nsplane` or `nsplane-tun` |
 | Stack reassembly | `NetStackConfig::reassembly = Some(ReassemblyConfig::default())` (64 datagrams, 30 s, 65 535 bytes) | off: fragments are dropped (`unsupported`) | one `Option` check per ingress packet; no reassembler is allocated |
 | TCP socket buffers | `NetStackConfig::tcp_rx_buffer` / `tcp_tx_buffer = Some(bytes)`, clamped to `mtu - 40 ..= 65535 << 14` | `None`: `(mtu - 40) * 512` bytes each | none: the sizes are resolved once when the stack is created |
+| TCP window auto-tuning | `NetStackConfig::tcp_auto_tune = Some(TcpAutoTune { start, max, budget })` | `None` | Rings allocate at start and grow on demand within the per-stack budget. Use `tcp_buffer_bytes` to observe ring memory. |
 | TCP RTO bounds | `NetStackConfig::tcp_min_rto` / `tcp_initial_rto = Duration`, whole milliseconds clamped to `1 ms ..= 60 s` | 1 s each (smoltcp's) | none: two setter calls per socket created |
 | Oversize IPv4 UDP sends | `NetStackConfig::udp_allow_fragmentation = true`, with `EngineBuilder::fragmenter` on the stack's engine | off: a packet above the MTU fails with `InvalidInput` | one length comparison per send |
 | TCP abort | `TcpConnection::abort` instead of dropping the connection | drop closes with a FIN | one state compare under the connection's lock and two empty-`Vec` takes per driver turn |

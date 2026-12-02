@@ -227,6 +227,7 @@ impl Driver {
                 shared: Arc::clone(&shared),
                 progress: Arc::clone(&progress),
                 queued: 0,
+                sampled_at: None,
                 terminal,
                 local_closed: false,
                 last_activity_at: now,

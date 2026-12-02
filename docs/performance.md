@@ -251,6 +251,20 @@ and 0.00 % and 2.62 % with 256; the rest at 3 Gbit/s is the receiving engine's f
 A window of more segments than the receiving engine's 1024-packet sink queue holds loses its
 tail there; 4 MiB ran without drops once the engine and stack queues held 8192 packets.
 
+#### Opt-in window auto-tuning
+
+The `window_autotuning` integration tests connect two stacks over a bounded in-process
+carrier with 40 ms of delay in each direction. In simulated time, the fixed 64 KiB
+buffers delivered 6.55 Mbit/s. With a 64 KiB start, a 2.5 MB directional maximum, and
+a 5 MB budget per stack, the run delivered about 197 Mbit/s with zero loss. These
+results describe goodput at the configured RTT in the test carrier.
+
+| Scenario | TCP ring capacity |
+| --- | ---: |
+| Active sender or receiver at peak | 2,565,536 bytes per stack |
+| Receiver that stopped reading | 131,072 bytes |
+| Four concurrent streams with a 640 KiB budget | 655,360 bytes per stack at peak |
+
 ### Shaped links
 
 `scripts/bench/netem.sh` (`scripts/bench/README.md`, Shaped links), 2026-11-18, 0.24.0 with

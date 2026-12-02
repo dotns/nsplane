@@ -20,7 +20,7 @@ const MAX_TCP_BUFFER: usize = 65_535 << 14;
 
 /// Configuration of a [`NetStack`](crate::NetStack).
 ///
-/// Every capacity is a bound: no queue inside the stack grows past the value given here.
+/// Capacities bound queues after normalization. TCP auto-tuning may raise the packet queue bounds.
 /// A capacity of zero is raised to one.
 ///
 /// Fields may be added in any release. Start from [`NetStackConfig::new`] or
@@ -117,6 +117,9 @@ pub struct NetStackConfig {
     /// Clamped like [`tcp_rx_buffer`](Self::tcp_rx_buffer). Default `None`: the same
     /// `(mtu - 40) * 512`.
     pub tcp_tx_buffer: Option<usize>,
+    /// Opt into on-demand TCP socket buffers. Overrides the fixed receive and send
+    /// sizes. Default `None` preserves the fixed sizes and packet queues.
+    pub tcp_auto_tune: Option<TcpAutoTune>,
     /// Bytes all TCP connections of the stack together hold in their send buffers (sent
     /// and not acknowledged yet, or waiting for the window), split evenly between the
     /// connections that have data to send. Each connection gets at least one IPv4 MSS
@@ -238,7 +241,7 @@ pub struct NetStackConfig {
     /// At the limit, a bare SYN of a new connection is answered with a RST and counted in
     /// [`rejected_connection_limit`](crate::NetStackStats::rejected_connection_limit); a
     /// retransmitted SYN of a handshake in progress is not a new connection, and
-    /// `connect_tcp` is never refused for it. Under [`Admission::Decide`] the limit is
+    /// `connect_tcp` is never refused for this connection-count limit. Under [`Admission::Decide`] the limit is
     /// checked when the SYN arrives and again when the connection is accepted. With
     /// [`TransparentConfig::max_connections`] set as well, the lower of the two applies.
     ///
@@ -277,6 +280,20 @@ pub struct NetStackConfig {
     ///
     /// Default `None`: no share, the pool alone bounds the handshakes.
     pub listener_pool_per_source: Option<usize>,
+}
+
+/// Starting sizes and memory limit for TCP socket rings in one stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TcpAutoTune {
+    /// Initial capacity of each direction, clamped like the fixed TCP buffer size.
+    pub start: usize,
+    /// Peak capacity per direction. At least `start` and at most the TCP window limit.
+    pub max: usize,
+    /// Total live receive and send ring capacity, including handshakes. A socket
+    /// requires two start buffers. Incoming SYNs are refused and outbound connects
+    /// return [`std::io::ErrorKind::OutOfMemory`] when there is no room for them.
+    /// The budget excludes application stream buffers and packet queues.
+    pub budget: usize,
 }
 
 /// Configuration of transparent mode, see [`NetStackConfig::transparent`].
@@ -405,6 +422,7 @@ impl Default for NetStackConfig {
             listener_pool: 32,
             tcp_rx_buffer: None,
             tcp_tx_buffer: None,
+            tcp_auto_tune: None,
             tcp_send_budget: None,
             tcp_min_rto: DEFAULT_RTO,
             tcp_initial_rto: DEFAULT_RTO,
@@ -435,6 +453,7 @@ pub(crate) struct Settings {
     pub(crate) listener_pool: usize,
     tcp_rx_buffer: usize,
     tcp_tx_buffer: usize,
+    pub(crate) tcp_auto_tune: Option<TcpAutoTune>,
     pub(crate) tcp_send_budget: Option<usize>,
     pub(crate) tcp_rto: TcpRto,
     pub(crate) max_udp_flows: usize,
@@ -576,19 +595,40 @@ impl Settings {
                 size.clamp(mss, MAX_TCP_BUFFER)
             })
         };
+        let tcp_auto_tune = config.tcp_auto_tune.map(|tuning| {
+            let start = tcp_buffer(Some(tuning.start));
+            TcpAutoTune {
+                start,
+                max: tcp_buffer(Some(tuning.max)).max(start),
+                budget: tuning.budget,
+            }
+        });
+        // Leave room for an aggregate window of ordinary data segments in each
+        // channel, including segments on a path with a smaller MTU. The channels
+        // allocate on demand and still hold senders back at their configured bound.
+        let queued_window = tcp_auto_tune.map_or(1, |tuning| {
+            let segment = usize::from(MIN_MTU) - 60;
+            tuning
+                .budget
+                .div_ceil(segment)
+                .min(tokio::sync::Semaphore::MAX_PERMITS)
+        });
         Self {
             v4,
             v6,
             mtu,
-            ingress_capacity: config.ingress_capacity.max(1),
-            egress_capacity: config.egress_capacity.max(1),
+            ingress_capacity: config.ingress_capacity.max(1).max(queued_window),
+            egress_capacity: config.egress_capacity.max(1).max(queued_window),
             accept_capacity: config.accept_capacity.max(1),
             accept_backpressure: config.accept_backpressure,
             datagram_capacity: config.datagram_capacity.max(1),
             stream_buffer: config.stream_buffer.max(1),
             listener_pool: config.listener_pool.max(1),
-            tcp_rx_buffer: tcp_buffer(config.tcp_rx_buffer),
-            tcp_tx_buffer: tcp_buffer(config.tcp_tx_buffer),
+            tcp_rx_buffer: tcp_auto_tune
+                .map_or_else(|| tcp_buffer(config.tcp_rx_buffer), |t| t.start),
+            tcp_tx_buffer: tcp_auto_tune
+                .map_or_else(|| tcp_buffer(config.tcp_tx_buffer), |t| t.start),
+            tcp_auto_tune,
             tcp_send_budget: config.tcp_send_budget,
             tcp_rto: TcpRto::new(config.tcp_min_rto, config.tcp_initial_rto),
             max_udp_flows: config.max_udp_flows.max(1),

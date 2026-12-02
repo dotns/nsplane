@@ -44,6 +44,7 @@ mod labels;
 mod listeners;
 mod netstack;
 mod retire;
+mod tuning;
 mod wire;
 
 pub use self::handle::NetStackHandle;
@@ -178,8 +179,8 @@ struct Driver {
     /// The egress position and flow of every UDP datagram in the backlog or possibly still
     /// in the egress queue, ascending. Bounded by those two queues: a mark is added only
     /// with its datagram's backlog slot and pruned at the start of each turn once the
-    /// source took its position: it holds at most `EGRESS_BACKLOG + egress_capacity`
-    /// entries, plus what one turn moves before the next prune. It has no full state, so
+    /// source took its position: it holds at most the backlog and channel limits in
+    /// total, plus what one turn moves before the next prune. It has no full state, so
     /// no revoke fails on it.
     marks: VecDeque<(u64, Arc<FlowState>)>,
     fences: Arc<Fences>,
@@ -203,6 +204,9 @@ impl Drop for Driver {
         }
         self.revocations
             .close(&mut self.retiring, &mut self.labels.revoking);
+        self.stats
+            .tcp_buffer_bytes
+            .store(0, std::sync::atomic::Ordering::Relaxed);
         for conn in self.conns.values() {
             conn.release();
         }
@@ -242,6 +246,7 @@ impl Driver {
         };
         self.take_commands();
         self.take_udp_sends();
+        let intake_full = self.device.ingress_headroom() == 0;
 
         // A whole batch is injected before smoltcp runs, so the listener pool must cover
         // every SYN in the batch up front: sizing it against the current state would leave
@@ -251,7 +256,8 @@ impl Driver {
         self.release_inbound();
         let mark = self.position();
         let pool = Pool {
-            limit: self.settings.listener_pool,
+            limit: self.listener_memory_limit(&demand),
+            window_max: self.settings.tcp_auto_tune.map(|tuning| tuning.max),
             rx_buffer: self.settings.tcp_rx_buffer(),
             tx_buffer: self.settings.tcp_tx_buffer(),
             rto: self.settings.tcp_rto,
@@ -284,9 +290,21 @@ impl Driver {
             self.preserve_signalled(now);
         }
         self.release_aborted();
+        if self.settings.tcp_auto_tune.is_some() {
+            self.update_tcp_buffer_gauge();
+        }
 
         // 5. Egress, then wait for more work.
-        self.flush_egress() && self.wait(now).await
+        let backpressured = intake_full || self.device.ingress_headroom() == 0;
+        if !self.flush_egress() {
+            return false;
+        }
+        if backpressured && self.device.ingress_headroom() > 0 {
+            // A previously blocked ingress batch or admission decision can now run.
+            tokio::task::yield_now().await;
+            return true;
+        }
+        self.wait(now).await
     }
 
     fn now(&self) -> SmolInstant {
@@ -362,10 +380,11 @@ impl Driver {
             }
         };
         let backlog = !self.device.tx_queue.is_empty();
+        let ingress_ready = self.device.ingress_headroom() > 0;
         let waiting = !self.waiting.is_empty();
         let has_commands = self.commands.is_some();
         let command = tokio::select! {
-            packet = self.ingress.recv() => match packet {
+            packet = self.ingress.recv(), if ingress_ready => match packet {
                 Some(packet) => {
                     self.carried = Some(packet);
                     return true;

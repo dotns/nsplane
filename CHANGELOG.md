@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- nsplane-netstack: opt-in TCP receive window and send buffer auto-tuning with a per-stack
+  ring memory budget, window-derived packet queues, and buffer usage statistics.
+
 - nsplane-acl: `FlowGate::retire_reset_inbound_tcp` releases an exact inbound
   TCP authorization with recorded reset evidence after the caller fences old
   output and retires its connection.

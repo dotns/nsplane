@@ -4,6 +4,7 @@ use super::*;
 const MAX_LISTENERS_PER_PORT: usize = 32;
 const MAX_LISTENERS_TOTAL: usize = 32;
 const POOL: Pool = Pool {
+    window_max: None,
     limit: MAX_LISTENERS_TOTAL,
     rx_buffer: 4096,
     tx_buffer: 4096,
@@ -491,7 +492,7 @@ fn tcp_sockets_run_cubic_congestion_control() {
         tcp::CongestionControl::Cubic
     );
     assert_eq!(
-        new_tcp_socket(4096, 4096, POOL.rto).congestion_control(),
+        new_tcp_socket(4096, 4096, POOL.rto, None).congestion_control(),
         tcp::CongestionControl::Cubic
     );
 }

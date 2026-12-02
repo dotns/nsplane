@@ -121,10 +121,19 @@ impl Driver {
                 io::Error::new(io::ErrorKind::AddrInUse, "no free ephemeral port")
             })?,
         };
+        if self.settings.tcp_auto_tune.is_some_and(|tuning| {
+            tuning.budget.saturating_sub(self.tcp_buffer_bytes()) < 2 * tuning.start
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "TCP socket buffer budget exhausted",
+            ));
+        }
         let mut socket = new_tcp_socket(
             self.settings.tcp_rx_buffer(),
             self.settings.tcp_tx_buffer(),
             self.settings.tcp_rto,
+            self.settings.tcp_auto_tune.map(|tuning| tuning.max),
         );
         socket.set_timeout(Some(CONNECT_TIMEOUT));
         socket

@@ -15,6 +15,7 @@ use crate::flow::{FlowState, Target};
 use crate::ownership::Registration;
 use crate::tcp::{Dirty, Mark, Progress, Shared, WriteHalf, lock};
 
+use super::tuning::Tuning;
 use super::{Driver, FULL_PASS_INTERVAL, TCP_IDLE_TIMEOUT};
 
 /// Driver-side state of one connection handed to the application.
@@ -26,6 +27,7 @@ pub(super) struct Conn {
     pub(super) progress: Arc<Progress>,
     /// The socket's send queue at the end of the previous bridge pass.
     pub(super) queued: usize,
+    pub(super) sampled_at: Option<SmolInstant>,
     /// `close()` was called on the socket.
     pub(super) local_closed: bool,
     pub(super) last_activity_at: SmolInstant,
@@ -83,7 +85,13 @@ impl Conn {
     /// until the application signals the connection, smoltcp wakes one of the wakers
     /// registered here (a state change, received bytes, acknowledged bytes, the RST of an
     /// abort sent) or a timeout passes.
-    fn bridge(&mut self, socket: &mut tcp::Socket<'_>, now: SmolInstant, limit: usize) -> Bridged {
+    fn bridge(
+        &mut self,
+        socket: &mut tcp::Socket<'_>,
+        now: SmolInstant,
+        limit: usize,
+        tuning: Option<&mut Tuning<'_>>,
+    ) -> Bridged {
         // Before anything is read, so that no change falls between the reads and the
         // registration.
         socket.register_recv_waker(&self.waker);
@@ -101,6 +109,9 @@ impl Conn {
         if socket.reset_received() && shared.error.is_none() {
             shared.error = Some(io::ErrorKind::ConnectionReset);
         }
+        let opened_window = tuning.is_some_and(|tuning| {
+            tuning.adjust(socket, &mut shared, &mut self.sampled_at, now, limit)
+        });
         preserve_terminal_receive(socket, &mut shared, &mut self.last_activity_at, now);
 
         // smoltcp -> application.
@@ -175,7 +186,7 @@ impl Conn {
             now,
         );
         Bridged {
-            sent,
+            sent: sent || opened_window,
             terminal,
             aborting: false,
         }
@@ -270,7 +281,9 @@ impl Driver {
         start: u64,
         label: Option<NonZeroU64>,
     ) -> (Arc<FlowState>, Arc<Mutex<Shared>>) {
-        let shared = Arc::new(Mutex::new(Shared::new(self.settings.stream_buffer)));
+        let mut shared = Shared::new(self.settings.stream_buffer);
+        shared.app_read = self.settings.tcp_auto_tune.map(|_| 0);
+        let shared = Arc::new(Mutex::new(shared));
         let flow = FlowState::new(
             Target::Tcp {
                 handle,
@@ -331,8 +344,13 @@ impl Driver {
                 .count();
             (budget / senders.max(1)).max(usize::from(self.settings.mtu) - 40)
         });
+        let mut tuning = if let Some(config) = self.settings.tcp_auto_tune {
+            Some(Tuning::new(config, self.tcp_buffer_bytes(), &self.stats))
+        } else {
+            None
+        };
         let mut bridge = |handle: SocketHandle, conn: &mut Conn, socket: &mut tcp::Socket<'_>| {
-            let bridged = conn.bridge(socket, now, limit);
+            let bridged = conn.bridge(socket, now, limit, tuning.as_mut());
             sent |= bridged.sent;
             if bridged.terminal {
                 released.push(handle);
