@@ -367,7 +367,7 @@ pub struct GateCounters {
     pub events_dropped: u64,
 }
 
-/// A live flow found by [`FlowGate::find_flow`].
+/// A live flow found by [`FlowGate::find_flow`] or [`FlowGate::find_flow_in`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveFlow {
     /// The scope holding the flow.
@@ -567,7 +567,8 @@ impl FlowGate {
     /// microseconds for a full default table). It locks one state shard at a
     /// time, so packets of the other shards are evaluated meanwhile, and
     /// starts over when a [`replace`](Self::replace) lands in between. Meant
-    /// for a decision per connection, not per packet.
+    /// for a decision per connection, not per packet. Use
+    /// [`Self::find_flow_in`] when the peer and scope are known.
     #[must_use]
     pub fn find_flow(
         &self,
