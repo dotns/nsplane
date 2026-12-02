@@ -49,6 +49,7 @@
 
 #![forbid(unsafe_code)]
 
+mod budget;
 mod config;
 mod device;
 mod events;
@@ -62,6 +63,7 @@ mod tcp;
 mod throttle;
 mod udp;
 
+pub use budget::TcpMemoryBudget;
 pub use config::{Admission, DEFAULT_MTU, MIN_MTU, NetStackConfig, TcpAutoTune, TransparentConfig};
 pub use events::{FlowEvent, FlowEventReason, FlowEventsConfig};
 pub use flow::{

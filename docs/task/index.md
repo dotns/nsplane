@@ -185,3 +185,5 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261129-0124-udp-buffer-qualification Diagnose UDP burst and offload qualification failures**](20261129-0124-udp-buffer-qualification.md) `P1`
 
 - [x] [**20261202-1547-tcp-window-autotuning Tune TCP socket buffers on demand**](20261202-1547-tcp-window-autotuning.md) `P1`
+
+- [x] [**20261202-1620-tcp-window-review Qualify TCP tuning for shared deployment**](20261202-1620-tcp-window-review.md) `P1`

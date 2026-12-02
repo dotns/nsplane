@@ -1029,3 +1029,10 @@ Completed the opt-in TCP window tuning plan. The controlled 80 ms RTT test
 moved from 6.55 to 197.08 Mbit/s without loss. Stopped-reader and concurrent
 budget tests passed. The default and all-feature reverse dependency suites
 passed with zero retries.
+
+## 2026-12-02 16:42 [progress]
+
+Qualified TCP tuning with shared memory accounting, receive-only RTT
+measurement, idle ring reclamation, and ingress independent of egress
+capacity. All deterministic loss comparisons beat their fixed-ring
+controls. The tagged dependency and lockfile passed review verification.

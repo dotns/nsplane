@@ -99,7 +99,7 @@ pub(crate) struct VirtualDevice {
     pub(crate) rx_queue: VecDeque<PacketBuf>,
     pub(crate) tx_queue: VecDeque<PacketBuf>,
     tx_limit: usize,
-    reserve_replies: bool,
+    reply_reserve: usize,
     mtu: usize,
     pool: RefCell<PacketPool>,
     stats: Arc<Counters>,
@@ -113,7 +113,7 @@ impl VirtualDevice {
             rx_queue: VecDeque::new(),
             tx_queue: VecDeque::new(),
             tx_limit,
-            reserve_replies: false,
+            reply_reserve: 0,
             mtu: usize::from(mtu),
             pool: RefCell::new(PacketPool::new(POOL_SIZE)),
             stats,
@@ -137,18 +137,15 @@ impl VirtualDevice {
         self.rx_queue.push_back(packet);
     }
 
-    /// Backpressure ingress to leave one reply slot for each staged packet.
-    pub(crate) const fn reserve_ingress_replies(&mut self) {
-        self.reserve_replies = true;
+    /// Reserve space for ingress replies by limiting locally originated packets.
+    /// Ingress always drains, even if the backlog has no space for a reply.
+    pub(crate) const fn reserve_ingress_replies(&mut self, slots: usize) {
+        self.reply_reserve = slots;
+        self.tx_limit = self.tx_limit.saturating_add(slots);
     }
 
-    pub(crate) fn ingress_headroom(&self) -> usize {
-        if self.reserve_replies {
-            self.tx_limit
-                .saturating_sub(self.tx_queue.len() + self.rx_queue.len())
-        } else {
-            usize::MAX
-        }
+    pub(crate) fn origin_full(&self) -> bool {
+        self.tx_queue.len() >= self.tx_limit - self.reply_reserve
     }
 
     /// Whether the egress backlog is full.
@@ -229,7 +226,7 @@ impl Device for VirtualDevice {
     }
 
     fn transmit(&mut self, _timestamp: Instant) -> Option<Self::TxToken<'_>> {
-        (!self.tx_full() && self.ingress_headroom() > 0).then(|| VirtualTxToken {
+        (!self.origin_full()).then(|| VirtualTxToken {
             queue: &mut self.tx_queue,
             limit: self.tx_limit,
             mtu: self.mtu,
@@ -299,17 +296,18 @@ mod tests {
     #[test]
     fn staged_ingress_keeps_reply_slots_when_egress_backs_up() -> Result<(), &'static str> {
         let mut dev = device();
-        dev.reserve_ingress_replies();
-        for _ in 0..3 {
+        dev.reserve_ingress_replies(1);
+        for _ in 0..4 {
             dev.tx_queue.push_back(PacketBuf::from_packet(&[1]));
         }
         dev.inject(PacketBuf::from_packet(&[2]));
-        assert_eq!(dev.ingress_headroom(), 0);
+        assert!(dev.origin_full());
         assert!(dev.transmit(Instant::ZERO).is_none());
         let (_, reply) = dev.receive(Instant::ZERO).ok_or("missing ingress packet")?;
         reply.consume(1, |bytes| bytes[0] = 3);
         assert!(dev.tx_full());
         assert_eq!(dev.stats.egress_full.load(Ordering::Relaxed), 0);
+        dev.tx_queue.pop_front();
         dev.tx_queue.pop_front();
         assert!(dev.transmit(Instant::ZERO).is_some());
         Ok(())

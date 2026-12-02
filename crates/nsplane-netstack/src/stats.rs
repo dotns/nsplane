@@ -25,8 +25,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NetStackStats {
     /// Total TCP ring capacity in use by an auto-tuned stack, including handshakes.
-    /// Sampled each driver turn. Zero in fixed mode.
+    /// Includes in-progress reservations. Zero in fixed mode.
     pub tcp_buffer_bytes: u64,
+    /// High-water mark of live charges for this stack, including reservations.
+    pub tcp_buffer_bytes_peak: u64,
     /// Largest receive capacity reached by tuning, in bytes. Zero until first growth.
     pub tcp_rx_capacity_peak: u64,
     /// Largest send capacity reached by tuning, in bytes. Zero until first growth.
@@ -153,6 +155,7 @@ pub(crate) struct Counters {
     pub(crate) tcp_tx_capacity_peak: AtomicU64,
     pub(crate) tcp_rx_capacity_peak: AtomicU64,
     pub(crate) tcp_buffer_bytes: AtomicU64,
+    pub(crate) tcp_buffer_bytes_peak: AtomicU64,
     pub(crate) malformed: AtomicU64,
     pub(crate) no_address: AtomicU64,
     pub(crate) unsupported: AtomicU64,
@@ -201,6 +204,7 @@ impl Counters {
             tcp_tx_capacity_peak: get(&self.tcp_tx_capacity_peak),
             tcp_rx_capacity_peak: get(&self.tcp_rx_capacity_peak),
             tcp_buffer_bytes: get(&self.tcp_buffer_bytes),
+            tcp_buffer_bytes_peak: get(&self.tcp_buffer_bytes_peak),
             malformed: get(&self.malformed),
             no_address: get(&self.no_address),
             unsupported: get(&self.unsupported),
