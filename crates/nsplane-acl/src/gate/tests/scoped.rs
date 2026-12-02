@@ -878,3 +878,109 @@ fn delayed_tcp_segment(flags: u8) {
         "the replacement stays open"
     );
 }
+
+#[test]
+fn scoped_flow_lookup_checks_one_key_at_any_table_size() {
+    use super::super::state::FLOW_LOOKUP_PROBES;
+    use nsplane_packet::{FiveTuple, protocol};
+
+    let gate = limited(50_000, 50_000, GateLimits::default().fragments);
+    let scope = open_scope(GateMode::Enforce);
+    let scope_id = scope.id.clone();
+    gate.replace(policy(vec![scope])).unwrap();
+    let tuple = FiveTuple {
+        src: REMOTE.into(),
+        dst: LOCAL.into(),
+        protocol: protocol::UDP,
+        src_port: 1,
+        dst_port: 53,
+    };
+    let mut measurements = Vec::new();
+    let mut ports = 1..=50_000;
+    let mut admitted = 0;
+    for count in [1_000, 10_000, 50_000] {
+        for port in ports.by_ref().take(count - admitted) {
+            assert_eq!(
+                gate.evaluate_inbound(PEER, &udp(REMOTE, LOCAL, port, 53)),
+                granted("in")
+            );
+        }
+        admitted = count;
+        FLOW_LOOKUP_PROBES.set(0);
+        assert!(gate.find_flow_in(&scope_id, PEER, tuple).is_some());
+        let hit = FLOW_LOOKUP_PROBES.replace(0);
+        let absent = FiveTuple {
+            src_port: 60_000,
+            ..tuple
+        };
+        assert!(gate.find_flow_in(&scope_id, PEER, absent).is_none());
+        measurements.push((count, hit, FLOW_LOOKUP_PROBES.get()));
+    }
+    assert_eq!(
+        measurements,
+        [(1_000, 1, 1), (10_000, 1, 1), (50_000, 1, 1)]
+    );
+}
+
+#[test]
+fn scoped_flow_lookup_refreshes_only_the_exact_flow() {
+    let (gate, clock) = manual_gate(two_scopes());
+    let packet = udp(REMOTE, LOCAL, 40_000, 53);
+    let tuple = nsplane_packet::IpPacket::parse(&packet)
+        .unwrap()
+        .five_tuple()
+        .unwrap();
+    let a = ScopeId::from("a");
+    let b = ScopeId::from("b");
+    assert_eq!(gate.find_flow_in(&a, PEER, tuple), None);
+    assert_eq!(gate.evaluate_inbound(PEER, &packet), granted("in-a"));
+    assert_eq!(gate.evaluate_inbound(OTHER_PEER, &packet), granted("in-b"));
+
+    advance(&clock, 100);
+    assert_eq!(gate.find_flow_in(&a, OTHER_PEER, tuple), None);
+    assert_eq!(gate.find_flow_in(&b, PEER, tuple), None);
+    assert_eq!(
+        gate.find_flow_in(&a, PEER, tuple),
+        Some(LiveFlow {
+            scope: a.clone(),
+            rule: "in-a".into(),
+            enforced: true
+        })
+    );
+    advance(&clock, 20);
+    assert_eq!(gate.find_flow_in(&b, OTHER_PEER, tuple), None);
+    assert_eq!(audit(&gate), (1, 0));
+    assert!(gate.find_flow_in(&a, PEER, tuple).is_some());
+    gate.replace(GatePolicy::default()).unwrap();
+    assert_eq!(gate.find_flow_in(&a, PEER, tuple), None);
+}
+
+#[test]
+fn scoped_flow_lookup_finds_ipv6_tcp_in_the_inbound_orientation() {
+    let scope = open_scope6(GateMode::Observe);
+    let id = scope.id.clone();
+    let gate = gate_with(policy(vec![scope]));
+    let request = tcp6(LOCAL6, REMOTE6, 40_000, 443, 0x02);
+    assert_eq!(
+        gate.evaluate_outbound(PEER, &request),
+        observe(true, GateReason::Granted, Some("out"))
+    );
+    let reply = tcp6(REMOTE6, LOCAL6, 443, 40_000, 0x12);
+    let tuple = nsplane_packet::IpPacket::parse(&reply)
+        .unwrap()
+        .five_tuple()
+        .unwrap();
+    assert_eq!(
+        gate.find_flow_in(&id, PEER, tuple),
+        Some(LiveFlow {
+            scope: id.clone(),
+            rule: "out".into(),
+            enforced: false
+        })
+    );
+    let wrong_port = nsplane_packet::FiveTuple {
+        src_port: 444,
+        ..tuple
+    };
+    assert_eq!(gate.find_flow_in(&id, PEER, wrong_port), None);
+}

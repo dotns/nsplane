@@ -32,6 +32,12 @@ pub(super) const SWEEP_PAUSE: Duration = Duration::from_millis(100);
 /// Number of state shards.
 pub(super) const SHARD_COUNT: usize = 64;
 
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static FLOW_LOOKUP_PROBES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FlowKey<A: GateAddr> {
     pub(super) slot: Slot,
@@ -507,6 +513,8 @@ impl<A: GateAddr> FamilyShard<'_, A> {
         counts: &Counts,
         with: impl FnOnce(&mut FlowState) -> T,
     ) -> Lookup<T> {
+        #[cfg(test)]
+        FLOW_LOOKUP_PROBES.with(|probes| probes.set(probes.get() + 1));
         let Some(state) = self.flows.get_mut(key) else {
             return Lookup::Missing;
         };
@@ -547,6 +555,8 @@ impl<A: GateAddr> FamilyShard<'_, A> {
         let before = self.flows.len();
         let peer_flows = &mut *self.peer_flows;
         self.flows.retain(|key, state| {
+            #[cfg(test)]
+            FLOW_LOOKUP_PROBES.with(|probes| probes.set(probes.get() + 1));
             let kept = keep(key, state);
             if !kept && let Some(count) = peer_flows.get_mut(&key.peer) {
                 *count -= 1;
