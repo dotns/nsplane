@@ -1,6 +1,6 @@
 # nstun - Plan Index
 
-> Updated: 2026-11-25
+> Updated: 2026-12-03
 
 ## Usage
 
@@ -89,3 +89,11 @@ Each plan is a single line linking to its detail file. All detailed information 
 - [x] [**20261127-0451-reset-retirement-tagged-handshake Retire reset flows and tag forced handshakes**](20261127-0451-reset-retirement-tagged-handshake.md) `2026-11-27`
 
 - [x] [**20261129-0124-udp-buffer-qualification Diagnose UDP burst and offload qualification failures**](20261129-0124-udp-buffer-qualification.md) `2026-11-29`
+
+- [x] [**20261202-1547-tcp-window-autotuning Tune TCP socket buffers on demand**](20261202-1547-tcp-window-autotuning.md) `2026-12-02`
+
+- [x] [**20261202-1620-tcp-window-review Qualify TCP tuning for shared deployment**](20261202-1620-tcp-window-review.md) `2026-12-02`
+
+- [x] [**20261202-1654-tcp-tuning-performance Qualify TCP tuning startup and receive reclaim**](20261202-1654-tcp-tuning-performance.md) `2026-12-02`
+
+- [x] [**20261203-0524-tcp-sack-dependency Ship TCP window tuning with selective recovery**](20261203-0524-tcp-sack-dependency.md) `2026-12-03`

@@ -1,11 +1,14 @@
 //! Stack configuration and its normalised form.
 
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use nsplane_packet::reassembly::ReassemblyConfig;
 use smoltcp::time::Duration as SmolDuration;
 
+use crate::TcpMemoryBudget;
 use crate::events::FlowEventsConfig;
 
 /// Default MTU: the WireGuard default for an IPv4 or IPv6 outer path.
@@ -20,7 +23,7 @@ const MAX_TCP_BUFFER: usize = 65_535 << 14;
 
 /// Configuration of a [`NetStack`](crate::NetStack).
 ///
-/// Every capacity is a bound: no queue inside the stack grows past the value given here.
+/// Capacities bound queues after normalization. TCP auto-tuning may raise the packet queue bounds.
 /// A capacity of zero is raised to one.
 ///
 /// Fields may be added in any release. Start from [`NetStackConfig::new`] or
@@ -99,8 +102,9 @@ pub struct NetStackConfig {
     /// A window of more segments than the queues on the way hold costs throughput: the
     /// peer may send the whole window at once, the queue that fills first (the engine's
     /// `queue_capacity`, this stack's `ingress_capacity`, both 1024 packets by default)
-    /// drops the rest. smoltcp recovers such losses by fast retransmit and New Reno's
-    /// retransmission on partial ACKs, but without SACK one hole per round trip, and a lost
+    /// drops the rest. smoltcp recovers such losses by fast retransmit, towards a peer with
+    /// SACK several holes per round trip from its scoreboard and otherwise one per round
+    /// trip (New Reno's retransmission on partial ACKs), and a lost
     /// retransmission still waits for a retransmission timeout (at least 1 s by default;
     /// [`tcp_min_rto`](Self::tcp_min_rto) and [`tcp_initial_rto`](Self::tcp_initial_rto)
     /// can each be configured down to 1 ms). Measured
@@ -117,6 +121,9 @@ pub struct NetStackConfig {
     /// Clamped like [`tcp_rx_buffer`](Self::tcp_rx_buffer). Default `None`: the same
     /// `(mtu - 40) * 512`.
     pub tcp_tx_buffer: Option<usize>,
+    /// Opt into on-demand TCP socket buffers. Overrides the fixed receive and send
+    /// sizes. Default `None` preserves the fixed sizes and packet queues.
+    pub tcp_auto_tune: Option<TcpAutoTune>,
     /// Bytes all TCP connections of the stack together hold in their send buffers (sent
     /// and not acknowledged yet, or waiting for the window), split evenly between the
     /// connections that have data to send. Each connection gets at least one IPv4 MSS
@@ -126,8 +133,8 @@ pub struct NetStackConfig {
     /// connections put `n` windows on the path at once. Where the queues on the path hold
     /// fewer packets (the receiving engine's `queue_capacity`, 1024 by default, holds two
     /// default windows), the excess is dropped and has to be recovered (one hole per round
-    /// trip without SACK; a lost retransmission costs a retransmission timeout of at least
-    /// 1 s). A budget of one default send buffer keeps such a path free of these drops.
+    /// trip towards a peer without SACK; a lost retransmission costs a retransmission
+    /// timeout of at least 1 s). A budget of one default send buffer keeps such a path free of these drops.
     /// Measured in-process with four streams, it was what kept them as fast as one before
     /// the smoltcp fork's New Reno, sender silly window avoidance and Limited Transmit;
     /// with those, four streams without a budget match one as well. A budget also caps
@@ -238,7 +245,7 @@ pub struct NetStackConfig {
     /// At the limit, a bare SYN of a new connection is answered with a RST and counted in
     /// [`rejected_connection_limit`](crate::NetStackStats::rejected_connection_limit); a
     /// retransmitted SYN of a handshake in progress is not a new connection, and
-    /// `connect_tcp` is never refused for it. Under [`Admission::Decide`] the limit is
+    /// `connect_tcp` is never refused for this connection-count limit. Under [`Admission::Decide`] the limit is
     /// checked when the SYN arrives and again when the connection is accepted. With
     /// [`TransparentConfig::max_connections`] set as well, the lower of the two applies.
     ///
@@ -278,6 +285,70 @@ pub struct NetStackConfig {
     /// Default `None`: no share, the pool alone bounds the handshakes.
     pub listener_pool_per_source: Option<usize>,
 }
+
+/// TCP socket ring sizes and shared memory budget.
+#[non_exhaustive]
+#[derive(Debug, Clone)]
+pub struct TcpAutoTune {
+    pub(crate) start: usize,
+    pub(crate) max: usize,
+    pub(crate) budget: Arc<TcpMemoryBudget>,
+    pub(crate) stack_limit: Option<usize>,
+}
+
+impl TcpAutoTune {
+    /// Start at 64 KiB and grow to 2.5 MB per direction. The budget includes initial
+    /// rings, handshake rings and growth. It excludes stream buffers and packet queues.
+    ///
+    /// Returns `InvalidInput` if the budget cannot hold two initial rings. Once the
+    /// budget is occupied, incoming SYNs are refused and outbound connects return
+    /// `OutOfMemory` until room is available.
+    pub fn new(budget: Arc<TcpMemoryBudget>) -> io::Result<Self> {
+        Self::with_sizes(budget, 64 * 1024, 2_500_000)
+    }
+
+    /// Use custom initial and maximum ring sizes in bytes. Returns `InvalidInput`
+    /// unless `0 < start <= max <= 65535 << 14` and the initial pair fits the budget.
+    pub fn with_sizes(budget: Arc<TcpMemoryBudget>, start: usize, max: usize) -> io::Result<Self> {
+        if start == 0 || start > max || max > MAX_TCP_BUFFER || 2 * start > budget.limit() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid TCP ring sizes or budget",
+            ));
+        }
+        Ok(Self {
+            start,
+            max,
+            budget,
+            stack_limit: None,
+        })
+    }
+
+    /// Also cap ring bytes within each individual stack. Growth leaves room in
+    /// that cap for one pair of initial rings. Returns `InvalidInput` if that pair
+    /// cannot fit.
+    pub fn with_stack_limit(mut self, limit: usize) -> io::Result<Self> {
+        if limit < 2 * self.start {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "TCP stack limit below initial ring sizes",
+            ));
+        }
+        self.stack_limit = Some(limit);
+        Ok(self)
+    }
+}
+
+impl PartialEq for TcpAutoTune {
+    fn eq(&self, other: &Self) -> bool {
+        self.start == other.start
+            && self.max == other.max
+            && self.stack_limit == other.stack_limit
+            && Arc::ptr_eq(&self.budget, &other.budget)
+    }
+}
+
+impl Eq for TcpAutoTune {}
 
 /// Configuration of transparent mode, see [`NetStackConfig::transparent`].
 ///
@@ -405,6 +476,7 @@ impl Default for NetStackConfig {
             listener_pool: 32,
             tcp_rx_buffer: None,
             tcp_tx_buffer: None,
+            tcp_auto_tune: None,
             tcp_send_budget: None,
             tcp_min_rto: DEFAULT_RTO,
             tcp_initial_rto: DEFAULT_RTO,
@@ -435,6 +507,7 @@ pub(crate) struct Settings {
     pub(crate) listener_pool: usize,
     tcp_rx_buffer: usize,
     tcp_tx_buffer: usize,
+    pub(crate) tcp_auto_tune: Option<TcpAutoTune>,
     pub(crate) tcp_send_budget: Option<usize>,
     pub(crate) tcp_rto: TcpRto,
     pub(crate) max_udp_flows: usize,
@@ -576,19 +649,29 @@ impl Settings {
                 size.clamp(mss, MAX_TCP_BUFFER)
             })
         };
+        let tcp_auto_tune = config.tcp_auto_tune;
+        // One connection window per channel, allowing for IPv6 and TCP timestamps.
+        let queued_window = tcp_auto_tune
+            .as_ref()
+            .map_or(1, |tuning| tuning.max.div_ceil(usize::from(mtu) - 60 - 12));
         Self {
             v4,
             v6,
             mtu,
-            ingress_capacity: config.ingress_capacity.max(1),
-            egress_capacity: config.egress_capacity.max(1),
+            ingress_capacity: config.ingress_capacity.max(1).max(queued_window),
+            egress_capacity: config.egress_capacity.max(1).max(queued_window),
             accept_capacity: config.accept_capacity.max(1),
             accept_backpressure: config.accept_backpressure,
             datagram_capacity: config.datagram_capacity.max(1),
             stream_buffer: config.stream_buffer.max(1),
             listener_pool: config.listener_pool.max(1),
-            tcp_rx_buffer: tcp_buffer(config.tcp_rx_buffer),
-            tcp_tx_buffer: tcp_buffer(config.tcp_tx_buffer),
+            tcp_rx_buffer: tcp_auto_tune
+                .as_ref()
+                .map_or_else(|| tcp_buffer(config.tcp_rx_buffer), |t| t.start),
+            tcp_tx_buffer: tcp_auto_tune
+                .as_ref()
+                .map_or_else(|| tcp_buffer(config.tcp_tx_buffer), |t| t.start),
+            tcp_auto_tune,
             tcp_send_budget: config.tcp_send_budget,
             tcp_rto: TcpRto::new(config.tcp_min_rto, config.tcp_initial_rto),
             max_udp_flows: config.max_udp_flows.max(1),

@@ -251,6 +251,25 @@ and 0.00 % and 2.62 % with 256; the rest at 3 Gbit/s is the receiving engine's f
 A window of more segments than the receiving engine's 1024-packet sink queue holds loses its
 tail there; 4 MiB ran without drops once the engine and stack queues held 8192 packets.
 
+#### Opt-in window auto-tuning
+
+The `window_autotuning` integration tests connect two stacks over a bounded in-process
+carrier with 40 ms of delay in each direction. In simulated time, fixed 64 KiB
+buffers delivered 6.55 Mbit/s and tuned stacks delivered 187.61 Mbit/s without loss.
+Tuned stacks use 64 KiB initial rings, a 2.5 MB directional maximum and a 5 MB
+shared ring budget. On a 20 Mbit/s link with a 128 KiB tail-drop queue, fixed
+and tuned goodput were 6.29 and 19.14 Mbit/s. Tuned senders pace from the
+congestion window and select conservative startup after repeated RTT samples show queueing.
+
+| Startup from connect | Fixed 64 KiB | Tuned |
+| --- | ---: | ---: |
+| First 1 MB, no jitter | 1.640 s | 1.012 s |
+| First 1 MB, periodic 24 ms return-path jitter | 2.088 s | 1.251 s |
+
+A 5 Mbit/s flow at 20 ms RTT held a 64 KiB receive ring for 60 seconds. Another
+connection grew beyond 1 MB under load, then reclaimed down to 64 KiB during
+a 5 Mbit/s phase while remaining open.
+
 ### Shaped links
 
 `scripts/bench/netem.sh` (`scripts/bench/README.md`, Shaped links), 2026-11-18, 0.24.0 with

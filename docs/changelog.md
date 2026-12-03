@@ -1022,3 +1022,33 @@ ignores and every remaining source gate, including the 17-package Rust 1.95 MSRV
 check. Original host failures remain retained; no production, test, dependency,
 traffic, deadline or host-configuration change is made. PMA task
 `20261129-0124-udp-buffer-qualification`.
+
+## 2026-12-02 16:04 [progress]
+
+Completed the opt-in TCP window tuning plan. The controlled 80 ms RTT test
+moved from 6.55 to 197.08 Mbit/s without loss. Stopped-reader and concurrent
+budget tests passed. The default and all-feature reverse dependency suites
+passed with zero retries.
+
+## 2026-12-02 16:42 [progress]
+
+Qualified TCP tuning with shared memory accounting, receive-only RTT
+measurement, idle ring reclamation, and ingress independent of egress
+capacity. All deterministic loss comparisons beat their fixed-ring
+controls. The tagged dependency and lockfile passed review verification.
+
+## 2026-12-02 17:13 [progress]
+
+Qualified TCP tuning without a startup warm-up. The fork paces from the
+congestion window and qualifies startup delay over multiple RTT samples.
+The receive tuner filters upper bounds and releases excess receive rings
+while the connection stays open. The existing dependency tag and lockfile
+now select the revised fork.
+
+## 2026-12-03 05:24 [decision]
+
+Window tuning ships with selective recovery: `nsplane-netstack` pins smoltcp fork tag
+`v0.14.0-nsplane.15`, fetched from the private fork repository, and `deny.toml` allows
+that source. Pacing stays on for tuned sockets; fixed-buffer sockets negotiate SACK
+without pacing, since pacing them showed no consistent gain. PMA task
+`20261203-0524-tcp-sack-dependency`.

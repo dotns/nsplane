@@ -10,7 +10,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use nsplane_packet::PacketBuf;
 use nsplane_packet::reassembly::{Reassembler, ReassemblyStats};
-use smoltcp::iface::{Interface, SocketHandle, SocketSet};
+use smoltcp::iface::{Interface, SocketHandle};
 use smoltcp::time::{Duration as SmolDuration, Instant as SmolInstant};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
@@ -44,6 +44,7 @@ mod labels;
 mod listeners;
 mod netstack;
 mod retire;
+mod tuning;
 mod wire;
 
 pub use self::handle::NetStackHandle;
@@ -115,7 +116,7 @@ struct Driver {
     settings: Settings,
     iface: Interface,
     device: VirtualDevice,
-    sockets: SocketSet<'static>,
+    sockets: tuning::TcpSockets<'static>,
     /// Listener sockets mid handshake.
     inbound: HashMap<SocketHandle, Inbound>,
     /// port -> the sockets this port has open for inbound connections: those in `Listen`
@@ -178,8 +179,8 @@ struct Driver {
     /// The egress position and flow of every UDP datagram in the backlog or possibly still
     /// in the egress queue, ascending. Bounded by those two queues: a mark is added only
     /// with its datagram's backlog slot and pruned at the start of each turn once the
-    /// source took its position: it holds at most `EGRESS_BACKLOG + egress_capacity`
-    /// entries, plus what one turn moves before the next prune. It has no full state, so
+    /// source took its position: it holds at most the backlog and channel limits in
+    /// total, plus what one turn moves before the next prune. It has no full state, so
     /// no revoke fails on it.
     marks: VecDeque<(u64, Arc<FlowState>)>,
     fences: Arc<Fences>,
@@ -252,6 +253,11 @@ impl Driver {
         let mark = self.position();
         let pool = Pool {
             limit: self.settings.listener_pool,
+            window_max: self
+                .settings
+                .tcp_auto_tune
+                .as_ref()
+                .map(|tuning| tuning.max),
             rx_buffer: self.settings.tcp_rx_buffer(),
             tx_buffer: self.settings.tcp_tx_buffer(),
             rto: self.settings.tcp_rto,
@@ -330,7 +336,7 @@ impl Driver {
     /// at most [`MAX_POLL_DELAY`] ahead, and none at all on a stack with nothing
     /// [`timed`](Self::timed); `false` once the stack must stop.
     async fn wait(&mut self, now: SmolInstant) -> bool {
-        let tx_full = self.device.tx_full();
+        let tx_full = self.device.origin_full();
         let mut delay = if !self.timed() {
             None
         } else if tx_full {

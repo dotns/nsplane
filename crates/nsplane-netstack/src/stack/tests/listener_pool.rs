@@ -1,9 +1,11 @@
+use super::super::tuning::TcpSockets;
 use super::*;
 
 /// The per-port and global listener ceilings; both are the configured pool size.
 const MAX_LISTENERS_PER_PORT: usize = 32;
 const MAX_LISTENERS_TOTAL: usize = 32;
 const POOL: Pool = Pool {
+    window_max: None,
     limit: MAX_LISTENERS_TOTAL,
     rx_buffer: 4096,
     tx_buffer: 4096,
@@ -121,7 +123,7 @@ fn terminal_tcp_waits_for_receive_drain_without_losing_idle_limit() {
 #[test]
 fn ensure_tcp_listeners_drops_a_stale_socket() {
     let mut listeners = Listeners::new();
-    let mut sockets: SocketSet<'_> = SocketSet::new(vec![]);
+    let mut sockets = TcpSockets::new(None, &Arc::default());
     let port: u16 = 5201;
 
     ensure_tcp_listeners(port, 1, &mut listeners, &mut sockets, POOL);
@@ -146,7 +148,7 @@ fn ensure_tcp_listeners_drops_a_stale_socket() {
 #[test]
 fn ensure_tcp_listeners_adds_nothing_when_demand_is_already_free() {
     let mut listeners = Listeners::new();
-    let mut sockets: SocketSet<'_> = SocketSet::new(vec![]);
+    let mut sockets = TcpSockets::new(None, &Arc::default());
     let port: u16 = 5201;
 
     ensure_tcp_listeners(port, 1, &mut listeners, &mut sockets, POOL);
@@ -166,7 +168,7 @@ fn ensure_tcp_listeners_adds_nothing_when_demand_is_already_free() {
 #[test]
 fn ensure_tcp_listeners_grows_to_the_syn_count() {
     let mut listeners = Listeners::new();
-    let mut sockets: SocketSet<'_> = SocketSet::new(vec![]);
+    let mut sockets = TcpSockets::new(None, &Arc::default());
     let port: u16 = 8080;
 
     ensure_tcp_listeners(port, 12, &mut listeners, &mut sockets, POOL);
@@ -186,7 +188,7 @@ fn ensure_tcp_listeners_grows_to_the_syn_count() {
 #[test]
 fn ensure_tcp_listeners_is_capped_per_port() {
     let mut listeners = Listeners::new();
-    let mut sockets: SocketSet<'_> = SocketSet::new(vec![]);
+    let mut sockets = TcpSockets::new(None, &Arc::default());
     let port: u16 = 8080;
 
     ensure_tcp_listeners(
@@ -203,7 +205,7 @@ fn ensure_tcp_listeners_is_capped_per_port() {
 #[test]
 fn ensure_tcp_listeners_is_capped_across_ports() -> TestResult {
     let mut listeners = Listeners::new();
-    let mut sockets: SocketSet<'_> = SocketSet::new(vec![]);
+    let mut sockets = TcpSockets::new(None, &Arc::default());
 
     // Enough ports, each demanding its per-port cap, to blow the global one.
     let ports = (MAX_LISTENERS_TOTAL / MAX_LISTENERS_PER_PORT) + 4;
@@ -226,7 +228,7 @@ fn ensure_tcp_listeners_is_capped_across_ports() -> TestResult {
 #[test]
 fn prepare_tcp_listeners_reclaims_surplus_before_fair_allocation() {
     let mut listeners = Listeners::new();
-    let mut sockets: SocketSet<'_> = SocketSet::new(vec![]);
+    let mut sockets = TcpSockets::new(None, &Arc::default());
     let burst_port = 8000;
     let single_port = 9000;
     let mut allocation_cursor = 0;
@@ -260,7 +262,7 @@ fn prepare_tcp_listeners_reclaims_surplus_before_fair_allocation() {
 #[test]
 fn prepare_tcp_listeners_prunes_terminal_socket_on_untouched_port() {
     let mut listeners = Listeners::new();
-    let mut sockets: SocketSet<'_> = SocketSet::new(vec![]);
+    let mut sockets = TcpSockets::new(None, &Arc::default());
     let terminal_port = 7000;
     let demanded_port = 8000;
     let mut allocation_cursor = 0;
@@ -284,7 +286,7 @@ fn prepare_tcp_listeners_prunes_terminal_socket_on_untouched_port() {
 #[test]
 fn prepare_tcp_listeners_rotates_an_overfull_batch_across_calls() -> TestResult {
     let mut listeners = Listeners::new();
-    let mut sockets: SocketSet<'_> = SocketSet::new(vec![]);
+    let mut sockets = TcpSockets::new(None, &Arc::default());
     let mut allocation_cursor = 0;
     let mut demand: HashMap<u16, usize> = HashMap::new();
     for i in 0..(MAX_LISTENERS_TOTAL + 8) {
@@ -338,7 +340,7 @@ fn prepare_preserves_syn_received_and_accepts_an_immediate_fin() -> TestResult {
     server_iface.update_ip_addrs(|addrs| {
         let _ = addrs.push(IpCidr::new(IpAddress::Ipv4(server_ip), 32));
     });
-    let mut server_sockets = SocketSet::new(vec![]);
+    let mut server_sockets = TcpSockets::new(None, &Arc::default());
     let mut listeners = Listeners::new();
     let mut allocation_cursor = 0;
 
@@ -468,7 +470,7 @@ fn tcp_idle_timeout_reaps_idle_connections_but_preserves_active_ones() {
 #[test]
 fn listener_socket_keeps_tcp_keep_alive_disabled() {
     let mut listeners = Listeners::new();
-    let mut sockets: SocketSet<'_> = SocketSet::new(vec![]);
+    let mut sockets = TcpSockets::new(None, &Arc::default());
     let port: u16 = 5201;
 
     ensure_tcp_listeners(port, 1, &mut listeners, &mut sockets, POOL);
@@ -480,7 +482,7 @@ fn listener_socket_keeps_tcp_keep_alive_disabled() {
 #[test]
 fn tcp_sockets_run_cubic_congestion_control() {
     let mut listeners = Listeners::new();
-    let mut sockets: SocketSet<'_> = SocketSet::new(vec![]);
+    let mut sockets = TcpSockets::new(None, &Arc::default());
     let port: u16 = 5201;
 
     ensure_tcp_listeners(port, 1, &mut listeners, &mut sockets, POOL);
@@ -491,7 +493,7 @@ fn tcp_sockets_run_cubic_congestion_control() {
         tcp::CongestionControl::Cubic
     );
     assert_eq!(
-        new_tcp_socket(4096, 4096, POOL.rto).congestion_control(),
+        new_tcp_socket(4096, 4096, POOL.rto, None).congestion_control(),
         tcp::CongestionControl::Cubic
     );
 }

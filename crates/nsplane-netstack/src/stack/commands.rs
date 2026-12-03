@@ -121,23 +121,29 @@ impl Driver {
                 io::Error::new(io::ErrorKind::AddrInUse, "no free ephemeral port")
             })?,
         };
-        let mut socket = new_tcp_socket(
-            self.settings.tcp_rx_buffer(),
-            self.settings.tcp_tx_buffer(),
-            self.settings.tcp_rto,
-        );
-        socket.set_timeout(Some(CONNECT_TIMEOUT));
-        socket
-            .connect(
-                self.iface.context(),
-                IpEndpoint::new(remote.ip().into(), remote.port()),
-                IpEndpoint::new(local.into(), port),
-            )
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+        let rx = self.settings.tcp_rx_buffer();
+        let tx = self.settings.tcp_tx_buffer();
+        let window_max = self
+            .settings
+            .tcp_auto_tune
+            .as_ref()
+            .map(|tuning| tuning.max);
+        let rto = self.settings.tcp_rto;
+        let handle = self.sockets.try_add_tcp(rx + tx, || {
+            let mut socket = new_tcp_socket(rx, tx, rto, window_max);
+            socket.set_timeout(Some(CONNECT_TIMEOUT));
+            socket
+                .connect(
+                    self.iface.context(),
+                    IpEndpoint::new(remote.ip().into(), remote.port()),
+                    IpEndpoint::new(local.into(), port),
+                )
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+            Ok(socket)
+        })?;
         // Registered before the driver's next poll emits the SYN.
         let registration =
             registration.unwrap_or_else(|| self.owners.tcp(SocketAddr::new(local, port), remote));
-        let handle = self.sockets.add(socket);
         let local = SocketAddr::new(local, port);
         let flow = label.map(|label| {
             self.device.tcp_labels.insert((local, remote), label);
