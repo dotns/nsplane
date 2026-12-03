@@ -17,13 +17,13 @@ const RESEND_WITHIN: Duration = Duration::from_millis(500);
 #[test]
 fn new_sockets_get_the_configured_rto_bounds() {
     let settings = Settings::new(config_with_rto(Ipv4Addr::new(10, 9, 7, 1)));
-    let socket = new_tcp_socket(1320, 1320, settings.tcp_rto);
+    let socket = new_tcp_socket(1320, 1320, settings.tcp_rto, None);
     assert_eq!(socket.min_rto(), SmolDuration::from_millis(20));
     assert_eq!(socket.initial_rto(), SmolDuration::from_millis(50));
 
     // The defaults are smoltcp's own.
     let settings = Settings::new(NetStackConfig::default());
-    let socket = new_tcp_socket(1320, 1320, settings.tcp_rto);
+    let socket = new_tcp_socket(1320, 1320, settings.tcp_rto, None);
     let default = tcp::Socket::new(
         tcp::SocketBuffer::new(vec![0; 1]),
         tcp::SocketBuffer::new(vec![0; 1]),

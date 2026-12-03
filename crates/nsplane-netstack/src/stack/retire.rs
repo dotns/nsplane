@@ -24,7 +24,7 @@ impl Driver {
         {
             self.marks.pop_front();
         }
-        while !self.device.tx_full() {
+        while !self.device.origin_full() {
             match self.udp_rx.try_recv() {
                 Ok((packet, flow)) => self.push_udp(packet, flow),
                 Err(_) => break,

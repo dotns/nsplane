@@ -115,6 +115,49 @@ stack with none of these sets no timer and takes no turn until it is woken.
   hold loses its tail when the peer sends it at once (see the field docs and
   [Performance](../performance.md#socket-buffers)). SYNs refused for a full listener pool
   (sized by `NetStackConfig::listener_pool`) are counted in `NetStackStats::syn_refused`.
+- Set `NetStackConfig::tcp_auto_tune` to `Some(TcpAutoTune::new(shared_budget)?)`
+  to start each TCP ring at 64 KiB and grow as far as 2.5 MB per direction.
+  `TcpAutoTune::with_sizes` selects other initial and maximum sizes.
+  The SYN and SYN-ACK offer the scale for the maximum. The receive ring grows
+  toward twice the application's consumption in one measured RTT when it reads
+  at least three quarters of the current capacity. With TCP timestamps negotiated,
+  the receive tuner keeps the minimum RTT from distinct timestamp echoes in its
+  observation window. Otherwise it times newly granted credit and keeps the
+  minimum, allowing a higher estimate only after repeated flights pause while
+  spending the old window. A backlogged send ring grows toward twice the congestion
+  window. Optional `tcp_send_budget` still limits queued send bytes.
+  Tuned senders pace at twice the congestion window divided by smoothed RTT in
+  regular slow start, and at 1.2 times that rate in conservative startup and
+  congestion avoidance. Startup uses consecutive RTT rounds with multiple
+  samples to detect sustained queueing.
+- Share a single `TcpMemoryBudget::new(limit, admission_reserve)?` across stacks
+  for a node-wide or service-wide budget in bytes. Include at least two initial
+  rings in the admission reserve for each new socket that should fit even when
+  growth uses its entire share. `with_stack_limit` also caps an individual stack
+  and keeps one initial pair outside its local growth limit. The budget includes
+  live and handshake rings. When exhausted, new inbound SYNs are refused and
+  outbound connects return `OutOfMemory`. Idle empty send rings release growth
+  back to the shared budget. After a period of low receive usage, the stack
+  caps future credit. It releases the excess receive capacity once the peer
+  spends the old grant and the ring and reassembly buffer are empty. A peer
+  that stays silent can retain previously granted capacity. Ring capacity
+  excludes packet queues, application stream buffers and allocator overhead.
+- Tune carrier headroom with the window. Tuned ingress and egress packet channels
+  each hold at least `max.div_ceil(mtu - 72)` packets, allowing for IPv6
+  and timestamps. The output backlog is at least the egress channel depth
+  and adds 257 reply slots. At 2.5 MB and MTU 1420 with default floors, those
+  three queues hold up to 5,822 packets per tuned stack. Their storage grows
+  on demand and is outside the shared TCP ring budget. Bound the number of
+  participating stacks and account for higher configured floors when sizing
+  node memory. Locally originated traffic stops before using those slots.
+  Ingress always drains, even under egress backpressure. For a stack attached to
+  the engine, configure `EngineBuilder::queue_capacity` to fit the largest
+  aggregate in-flight burst through its deliver and sink queues. A 2.5 MB window
+  at MTU 1420 needs about 1,855 data packet slots for one flow. Account for active
+  flows sharing the engine and use the effective MSS for smaller path MTUs.
+- Inspect current and peak ring charges with `TcpMemoryBudget::used` and `peak`.
+  Use the stack stats `tcp_buffer_bytes`, `tcp_buffer_bytes_peak`,
+  `tcp_rx_capacity_peak` and `tcp_tx_capacity_peak` for per-stack observations.
 - `NetStackConfig::max_connections` (default `None`) bounds the TCP connections of any
   stack: accepted, mid handshake or opened with `connect_tcp`, until released. At the limit
   the bare SYN of a new connection is answered with a RST and counted in
@@ -295,7 +338,7 @@ stack with none of these sets no timer and takes no turn until it is woken.
 
 ### smoltcp fork
 
-smoltcp is the `dotns/smoltcp` fork (tag `v0.14.0-nsplane.12`, ADR
+smoltcp is a private fork (tag `v0.14.0-nsplane.15`, ADR
 [2026-10-03-smoltcp-fork](../decisions/2026-10-03-smoltcp-fork.md)): upstream smoltcp `main`
 at `c68ace4` plus the changes below. Upstream smoltcp itself keeps outstanding data under the
 retransmission timer when the peer's window closes (RFC 6298 5.1) and arms the zero-window
@@ -320,9 +363,9 @@ Throughput:
 
 - The TCP/IP checksum sums 64-bit words into two `u128` accumulators (no `unsafe`),
   bit-identical to 0.14's (an equivalence test over lengths 0-2000 at 16 offsets).
-- The advertised right edge of the receive window never moves left: under window scaling
-  the free space is rounded up when rounding down would shrink the edge, with the window end
-  capped at the buffer.
+- Under window scaling, the socket rounds up from current free space when rounding down
+  would move the advertised edge left. Rounding can still retract less than one scale
+  unit. A full ring advertises zero, and the accepted window stays within the buffer.
 - Fast recovery retransmits the next hole on a partial ACK (NewReno, RFC 6582, careful
   variant; Reno and CUBIC `on_partial_ack`).
 - The sender avoids the silly window syndrome (Minshall's variant of Nagle): a sub-MSS
@@ -347,11 +390,40 @@ below).
 The retransmission timer keeps running for a lost probe. The probe is armed only when it
 expires before the retransmission timeout, so with a `tcp_min_rto` below the probe timeout
 the retransmission timer recovers the loss alone. Unlike RFC 8985 the probe
-resends the first unacknowledged segment rather than the last (smoltcp keeps no SACK
-scoreboard, so that is where the loss must be) and also runs in fast recovery and after
-a timeout, where it resends a lost retransmission: the role RACK has in RFC 8985. There is no SACK
-scoreboard: smoltcp's receiver reports few SACK blocks, so a scoreboard would see little of
-the holes. A lost probe waits for a retransmission timeout of at least `tcp_min_rto`.
+resends the first unacknowledged segment rather than the last and also runs in fast
+recovery and after a timeout, where it resends a lost retransmission: the role RACK has in
+RFC 8985. A lost probe waits for a retransmission timeout of at least `tcp_min_rto`.
+
+Selective acknowledgment (RFC 2018, RFC 6675). Every socket offers SACK in its SYN, and a
+listening socket accepts it when the peer's SYN offers it; SACK is in use only when both
+SYNs carry the option, and nothing changes towards a peer without it. With SACK in use:
+
+- The receiver reports up to three out-of-order ranges, on ACKs and on data segments: the
+  range holding the segment that triggered the ACK first, then the ranges reported most
+  recently. The effective MSS leaves room for the blocks.
+- The sender keeps a scoreboard of at most 32 reported ranges. It enters recovery on the
+  third duplicate ACK or once the oldest hole counts as lost (three SACKed ranges or more
+  than two MSS of SACKed bytes above it), cuts the window once and then bounds what it
+  sends by the pipe estimate (bytes in flight that are neither SACKed nor lost) instead of
+  the flight size: lost holes first, then new data, then the remaining holes, and once per
+  recovery a rescue retransmission. Several holes are repaired per round trip. Recovery
+  ends when the ACK reaches the highest sequence number sent at its start.
+- Proportional rate reduction (RFC 9937) spreads the reduced window over the ACKs of the
+  recovery instead of sending `cwnd - pipe` at once: proportionally to the data delivered
+  while pipe exceeds the threshold, and below it up to the threshold, one more segment per
+  ACK that only advances SND.UNA.
+- New data in recovery passes the same Nagle and silly window checks as outside it, and a
+  FIN after the last octet is sent as new data in recovery.
+- The recovery keeps an undo record of its retransmissions, an unresolved loss probe
+  included. Once duplicate reports (RFC 2883) cover every one of them, the window cut is
+  taken back and the recovery ends. Each undo lengthens a reordering wait: a later loss
+  signal from the scoreboard waits a quarter of the smoothed RTT per undo, at most one
+  RTT, for an ACK that advances SND.UNA, and recovery starts only if the signal still
+  holds when the wait expires.
+- A retransmission timeout or an MSS reduction clears the scoreboard; reported ranges are
+  advisory, and data is released only by the cumulative ACK.
+- Pacing defers to the scoreboard: sends in recovery are not paced and do not move the
+  pacing deadline, and the deadline from before the recovery applies again after it.
 
 Late and overtaken segments. A segment that is late (a link that holds packets, a delay that
 grew after the first RTT samples) or overtaken (jitter) looks like a lost one to the probe
@@ -769,6 +841,7 @@ too: a `match` on it outside the crate needs a wildcard arm.
 | User-space TCP/IP stack | `NetStack::new(NetStackConfig)`, `NetStack::split` as the builder's source and sink | not used | none: the crate is not a dependency of `nsplane` or `nsplane-tun` |
 | Stack reassembly | `NetStackConfig::reassembly = Some(ReassemblyConfig::default())` (64 datagrams, 30 s, 65 535 bytes) | off: fragments are dropped (`unsupported`) | one `Option` check per ingress packet; no reassembler is allocated |
 | TCP socket buffers | `NetStackConfig::tcp_rx_buffer` / `tcp_tx_buffer = Some(bytes)`, clamped to `mtu - 40 ..= 65535 << 14` | `None`: `(mtu - 40) * 512` bytes each | none: the sizes are resolved once when the stack is created |
+| TCP window auto-tuning | `NetStackConfig::tcp_auto_tune = Some(TcpAutoTune::new(shared_budget)?)` | `None` | Rings allocate at start and grow on demand within the shared budget and optional stack cap. Use `tcp_buffer_bytes` to observe ring memory. |
 | TCP RTO bounds | `NetStackConfig::tcp_min_rto` / `tcp_initial_rto = Duration`, whole milliseconds clamped to `1 ms ..= 60 s` | 1 s each (smoltcp's) | none: two setter calls per socket created |
 | Oversize IPv4 UDP sends | `NetStackConfig::udp_allow_fragmentation = true`, with `EngineBuilder::fragmenter` on the stack's engine | off: a packet above the MTU fails with `InvalidInput` | one length comparison per send |
 | TCP abort | `TcpConnection::abort` instead of dropping the connection | drop closes with a FIN | one state compare under the connection's lock and two empty-`Vec` takes per driver turn |

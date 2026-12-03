@@ -41,6 +41,8 @@ pub(crate) struct Shared {
     pub(crate) rx: VecDeque<u8>,
     /// The peer's FIN arrived and every byte before it is in `rx`.
     pub(crate) rx_eof: bool,
+    /// Application bytes consumed since the receive tuner last sampled the stream.
+    pub(crate) app_read: Option<usize>,
     pub(crate) reader: Option<Waker>,
     pub(crate) tx: VecDeque<u8>,
     pub(crate) write_half: WriteHalf,
@@ -60,6 +62,7 @@ impl Shared {
         Self {
             rx: VecDeque::new(),
             rx_eof: false,
+            app_read: None,
             reader: None,
             tx: VecDeque::new(),
             write_half: WriteHalf::Open,
@@ -409,6 +412,9 @@ impl AsyncRead for TcpConnection {
         buf.put_slice(&front[..from_front]);
         buf.put_slice(&back[..n - from_front]);
         shared.rx.drain(..n);
+        if let Some(read) = &mut shared.app_read {
+            *read = read.saturating_add(n);
+        }
         // The driver stops moving bytes while `rx` is full and reaps a terminal socket
         // only once `rx` is empty; both need it to run again.
         let wake = before >= shared.capacity || shared.rx.is_empty();
