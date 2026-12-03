@@ -1044,3 +1044,11 @@ congestion window and qualifies startup delay over multiple RTT samples.
 The receive tuner filters upper bounds and releases excess receive rings
 while the connection stays open. The existing dependency tag and lockfile
 now select the revised fork.
+
+## 2026-12-03 05:24 [decision]
+
+Window tuning ships with selective recovery: `nsplane-netstack` pins smoltcp fork tag
+`v0.14.0-nsplane.15`, fetched from the private fork repository, and `deny.toml` allows
+that source. Pacing stays on for tuned sockets; fixed-buffer sockets negotiate SACK
+without pacing, since pacing them showed no consistent gain. PMA task
+`20261203-0524-tcp-sack-dependency`.

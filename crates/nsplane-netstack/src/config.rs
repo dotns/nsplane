@@ -102,8 +102,9 @@ pub struct NetStackConfig {
     /// A window of more segments than the queues on the way hold costs throughput: the
     /// peer may send the whole window at once, the queue that fills first (the engine's
     /// `queue_capacity`, this stack's `ingress_capacity`, both 1024 packets by default)
-    /// drops the rest. smoltcp recovers such losses by fast retransmit and New Reno's
-    /// retransmission on partial ACKs, but without SACK one hole per round trip, and a lost
+    /// drops the rest. smoltcp recovers such losses by fast retransmit, towards a peer with
+    /// SACK several holes per round trip from its scoreboard and otherwise one per round
+    /// trip (New Reno's retransmission on partial ACKs), and a lost
     /// retransmission still waits for a retransmission timeout (at least 1 s by default;
     /// [`tcp_min_rto`](Self::tcp_min_rto) and [`tcp_initial_rto`](Self::tcp_initial_rto)
     /// can each be configured down to 1 ms). Measured
@@ -132,8 +133,8 @@ pub struct NetStackConfig {
     /// connections put `n` windows on the path at once. Where the queues on the path hold
     /// fewer packets (the receiving engine's `queue_capacity`, 1024 by default, holds two
     /// default windows), the excess is dropped and has to be recovered (one hole per round
-    /// trip without SACK; a lost retransmission costs a retransmission timeout of at least
-    /// 1 s). A budget of one default send buffer keeps such a path free of these drops.
+    /// trip towards a peer without SACK; a lost retransmission costs a retransmission
+    /// timeout of at least 1 s). A budget of one default send buffer keeps such a path free of these drops.
     /// Measured in-process with four streams, it was what kept them as fast as one before
     /// the smoltcp fork's New Reno, sender silly window avoidance and Limited Transmit;
     /// with those, four streams without a budget match one as well. A budget also caps

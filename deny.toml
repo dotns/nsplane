@@ -33,4 +33,4 @@ deny = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-git = ["https://github.com/dotns/smoltcp"]
+allow-git = ["https://git.pvv.cc/nsiod/smoltcp.git"]

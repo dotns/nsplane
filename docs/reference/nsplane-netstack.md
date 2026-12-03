@@ -338,7 +338,7 @@ stack with none of these sets no timer and takes no turn until it is woken.
 
 ### smoltcp fork
 
-smoltcp is the `dotns/smoltcp` fork (tag `v0.14.0-nsplane.13`, ADR
+smoltcp is a private fork (tag `v0.14.0-nsplane.15`, ADR
 [2026-10-03-smoltcp-fork](../decisions/2026-10-03-smoltcp-fork.md)): upstream smoltcp `main`
 at `c68ace4` plus the changes below. Upstream smoltcp itself keeps outstanding data under the
 retransmission timer when the peer's window closes (RFC 6298 5.1) and arms the zero-window
@@ -390,11 +390,40 @@ below).
 The retransmission timer keeps running for a lost probe. The probe is armed only when it
 expires before the retransmission timeout, so with a `tcp_min_rto` below the probe timeout
 the retransmission timer recovers the loss alone. Unlike RFC 8985 the probe
-resends the first unacknowledged segment rather than the last (smoltcp keeps no SACK
-scoreboard, so that is where the loss must be) and also runs in fast recovery and after
-a timeout, where it resends a lost retransmission: the role RACK has in RFC 8985. There is no SACK
-scoreboard: smoltcp's receiver reports few SACK blocks, so a scoreboard would see little of
-the holes. A lost probe waits for a retransmission timeout of at least `tcp_min_rto`.
+resends the first unacknowledged segment rather than the last and also runs in fast
+recovery and after a timeout, where it resends a lost retransmission: the role RACK has in
+RFC 8985. A lost probe waits for a retransmission timeout of at least `tcp_min_rto`.
+
+Selective acknowledgment (RFC 2018, RFC 6675). Every socket offers SACK in its SYN, and a
+listening socket accepts it when the peer's SYN offers it; SACK is in use only when both
+SYNs carry the option, and nothing changes towards a peer without it. With SACK in use:
+
+- The receiver reports up to three out-of-order ranges, on ACKs and on data segments: the
+  range holding the segment that triggered the ACK first, then the ranges reported most
+  recently. The effective MSS leaves room for the blocks.
+- The sender keeps a scoreboard of at most 32 reported ranges. It enters recovery on the
+  third duplicate ACK or once the oldest hole counts as lost (three SACKed ranges or more
+  than two MSS of SACKed bytes above it), cuts the window once and then bounds what it
+  sends by the pipe estimate (bytes in flight that are neither SACKed nor lost) instead of
+  the flight size: lost holes first, then new data, then the remaining holes, and once per
+  recovery a rescue retransmission. Several holes are repaired per round trip. Recovery
+  ends when the ACK reaches the highest sequence number sent at its start.
+- Proportional rate reduction (RFC 9937) spreads the reduced window over the ACKs of the
+  recovery instead of sending `cwnd - pipe` at once: proportionally to the data delivered
+  while pipe exceeds the threshold, and below it up to the threshold, one more segment per
+  ACK that only advances SND.UNA.
+- New data in recovery passes the same Nagle and silly window checks as outside it, and a
+  FIN after the last octet is sent as new data in recovery.
+- The recovery keeps an undo record of its retransmissions, an unresolved loss probe
+  included. Once duplicate reports (RFC 2883) cover every one of them, the window cut is
+  taken back and the recovery ends. Each undo lengthens a reordering wait: a later loss
+  signal from the scoreboard waits a quarter of the smoothed RTT per undo, at most one
+  RTT, for an ACK that advances SND.UNA, and recovery starts only if the signal still
+  holds when the wait expires.
+- A retransmission timeout or an MSS reduction clears the scoreboard; reported ranges are
+  advisory, and data is released only by the cumulative ACK.
+- Pacing defers to the scoreboard: sends in recovery are not paced and do not move the
+  pacing deadline, and the deadline from before the recovery applies again after it.
 
 Late and overtaken segments. A segment that is late (a link that holds packets, a delay that
 grew after the first RTT samples) or overtaken (jitter) looks like a lost one to the probe

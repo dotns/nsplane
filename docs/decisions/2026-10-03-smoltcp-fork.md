@@ -1,4 +1,4 @@
-# ADR: nsplane-netstack depends on the dotns/smoltcp fork
+# ADR: nsplane-netstack depends on a smoltcp fork
 
 - **Status**: Accepted
 - **Date**: 2026-10-03
@@ -26,8 +26,9 @@ on the wire.
 
 ## Decision
 
-`nsplane-netstack` depends on `github.com/dotns/smoltcp`, pinned to a tag, and the
-workarounds are removed. `deny.toml` allows that one git source; `unknown-git` stays
+`nsplane-netstack` depends on a smoltcp fork, pinned to a tag, and the workarounds are
+removed. The fork was `github.com/dotns/smoltcp` up to tag `.13` and is a private
+repository from `.14` on (see the end of this record). `deny.toml` allows that one git source; `unknown-git` stays
 `deny`.
 
 The fork is branch `nsplane/v0.14-fixes`, cut from upstream `v0.14.0`. Tag
@@ -248,3 +249,33 @@ three probes are now sent for one SND.UNA where a loss is known and two where no
 after twice the wait of the one before; the second probe without a sign of loss only
 resends and changes nothing of what the first one recorded. smoltcp's tests: 728 library
 tests with the default features, 762 with both congestion controllers.
+
+Tag `v0.14.0-nsplane.14` (tag object `a34a1670bedc3ab585be066e74f02842edb34951`, commit
+`d8ac38bc53859e1021e03f12a5b2fd9687eb15e7`, branch `nsplane/upstream-c68ace4`,
+2026-12-03) carries the window tuning and paced startup of `.13` (`b76ab42`) plus
+selective acknowledgment recovery (`5937ea9`, RFC 6675 scoreboard and pipe) and
+`d8ac38b`, which lets the pacer defer to that scoreboard during recovery. `.13` alone is
+not used: the tuned windows ship only together with SACK recovery and with pacing on.
+smoltcp's tests: 748 library tests with the default features, 784 with both congestion
+controllers, 494 with the features nsplane uses.
+
+Tag `v0.14.0-nsplane.15` (tag object `96103a36b01af7daca7d77da5b6fa78ddac2a66e`, commit
+`25f8cbaf40f2517d1a4e068a29db4cb8581e7d59`, same branch, 2026-12-03) is the one
+`nsplane-netstack` uses. On `.14` it adds the reviewed follow-ups to selective recovery
+(`365c18a`, `cd9f4a6`, `25f8cba`): a recovery whose retransmissions duplicate reports all
+name is undone, and an undo lengthens a wait for reordered segments before the next
+recovery starts (as the fast retransmit of `.11` does); an unresolved loss probe counts
+toward that undo; proportional rate reduction (RFC 9937) spreads the sends of a recovery;
+new data in recovery passes Nagle and the silly window checks, and a FIN goes out as new
+data. Measured in process with segments overtaken (every 50th 10 ms late, 80 ms RTT),
+SACK peers reached 210 Mbit/s against 2.6 on `.14`; loss and tail-drop results were
+unchanged or better. smoltcp's tests: 769 library tests with the default features, 808
+with both congestion controllers, all 23 feature sets of its CI script passed.
+
+From `.14` on the fork lives in a private repository instead of `github.com/dotns/smoltcp`.
+`crates/nsplane-netstack/Cargo.toml` and `deny.toml` name its HTTPS URL; `Cargo.lock`
+pins the commit. A build needs read access to that repository: let Cargo fetch through the
+git command line (`CARGO_NET_GIT_FETCH_WITH_CLI=true` or `[net] git-fetch-with-cli`) and,
+where only SSH access is set up, a git `url.<ssh-base>.insteadOf` rule for the HTTPS base.
+Consumers that build `nsplane-netstack` allow the same git source in their own `cargo deny`
+policy.

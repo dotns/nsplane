@@ -1,6 +1,6 @@
 # nstun - Task List
 
-> Updated: 2026-11-25
+> Updated: 2026-12-03
 
 ## Usage
 
@@ -189,3 +189,5 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261202-1620-tcp-window-review Qualify TCP tuning for shared deployment**](20261202-1620-tcp-window-review.md) `P1`
 
 - [x] [**20261202-1654-tcp-tuning-performance Qualify TCP tuning startup and receive reclaim**](20261202-1654-tcp-tuning-performance.md) `P1`
+
+- [x] [**20261203-0524-tcp-sack-dependency Ship TCP window tuning with selective recovery**](20261203-0524-tcp-sack-dependency.md) `P1`
