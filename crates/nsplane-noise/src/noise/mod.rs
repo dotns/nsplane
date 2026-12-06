@@ -23,6 +23,7 @@ use crate::x25519;
 
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -78,6 +79,12 @@ pub enum Reservation<'a> {
     Done(TunnResult<'a>),
 }
 
+#[derive(Debug)]
+struct QueuedPacket {
+    plaintext: Vec<u8>,
+    tag: Option<NonZeroU64>,
+}
+
 /// Tunnel represents a point-to-point WireGuard connection
 #[derive(Debug)]
 pub struct Tunn {
@@ -88,7 +95,7 @@ pub struct Tunn {
     /// Index of most recently used session
     current: usize,
     /// Queue to store blocked packets
-    packet_queue: VecDeque<Vec<u8>>,
+    packet_queue: VecDeque<QueuedPacket>,
     /// Queued packets discarded by expiries and not yet taken by
     /// [`Tunn::take_expired_packets`].
     expired_packets: usize,
@@ -347,11 +354,20 @@ impl Tunn {
     /// padded to a multiple of 16 bytes when dst has room for up to 15 more bytes, and not
     /// past [`Tunn::set_pad_limit`].
     pub fn encapsulate<'a>(&mut self, src: &[u8], dst: &'a mut [u8]) -> TunnResult<'a> {
+        self.encapsulate_with_tag(src, dst, None)
+    }
+
+    fn encapsulate_with_tag<'a>(
+        &mut self,
+        src: &[u8],
+        dst: &'a mut [u8],
+        tag: Option<NonZeroU64>,
+    ) -> TunnResult<'a> {
         let Some(payload) = dst.get_mut(DATA_HEADER_SZ..DATA_HEADER_SZ + src.len()) else {
             return TunnResult::Err(WireGuardError::DestinationBufferTooSmall);
         };
         payload.copy_from_slice(src);
-        self.encapsulate_in_place(dst, src.len())
+        self.encapsulate_in_place_with_tag(dst, src.len(), tag)
     }
 
     /// Whether the tunnel can send transport data now: it has a current session whose
@@ -387,6 +403,17 @@ impl Tunn {
     /// 148 bytes in case a handshake initiation is returned instead (the packet is then
     /// queued until the handshake completes). The padding stops at [`Tunn::set_pad_limit`].
     pub fn encapsulate_in_place<'a>(&mut self, buf: &'a mut [u8], len: usize) -> TunnResult<'a> {
+        self.encapsulate_in_place_with_tag(buf, len, None)
+    }
+
+    /// Like [`Tunn::encapsulate_in_place`], retaining the local tag if the packet is queued.
+    /// [`Tunn::send_queued_packet`] returns the tag when it seals the queued data packet.
+    pub fn encapsulate_in_place_with_tag<'a>(
+        &mut self,
+        buf: &'a mut [u8],
+        len: usize,
+        tag: Option<NonZeroU64>,
+    ) -> TunnResult<'a> {
         let current = self.current % N_SESSIONS;
         // A sending key that is worn out (Reject-After-Messages) is dropped, so the packet is
         // queued and a handshake starts, as if there were no session.
@@ -416,7 +443,7 @@ impl Tunn {
         let Some(packet) = buf.get(DATA_HEADER_SZ..DATA_HEADER_SZ + len) else {
             return TunnResult::Err(WireGuardError::DestinationBufferTooSmall);
         };
-        self.queue_packet(packet);
+        self.queue_packet(packet, tag);
         // Initiate a new handshake if none is in progress
         self.format_handshake_initiation(buf, false)
     }
@@ -431,6 +458,17 @@ impl Tunn {
     /// a reserved counter is never handed out again, so a ticket that is never sealed only
     /// skips its counter. Before sending a sealed datagram, check [`Tunn::is_live`].
     pub fn reserve_in_place<'a>(&mut self, buf: &'a mut [u8], len: usize) -> Reservation<'a> {
+        self.reserve_in_place_with_tag(buf, len, None)
+    }
+
+    /// Like [`Tunn::reserve_in_place`], retaining the local tag if the packet is queued.
+    /// [`Tunn::send_queued_packet`] returns the tag when it seals the queued data packet.
+    pub fn reserve_in_place_with_tag<'a>(
+        &mut self,
+        buf: &'a mut [u8],
+        len: usize,
+        tag: Option<NonZeroU64>,
+    ) -> Reservation<'a> {
         let current = self.current % N_SESSIONS;
         // A sending key that is worn out (Reject-After-Messages) is dropped, so the packet is
         // queued and a handshake starts, as if there were no session.
@@ -459,7 +497,7 @@ impl Tunn {
         let Some(packet) = buf.get(DATA_HEADER_SZ..DATA_HEADER_SZ + len) else {
             return Reservation::Done(TunnResult::Err(WireGuardError::DestinationBufferTooSmall));
         };
-        self.queue_packet(packet);
+        self.queue_packet(packet, tag);
         // Initiate a new handshake if none is in progress
         Reservation::Done(self.format_handshake_initiation(buf, false))
     }
@@ -540,7 +578,7 @@ impl Tunn {
         };
         if datagram.is_empty() {
             // Indicates a repeated call
-            return self.send_queued_packet(buf);
+            return self.send_queued_packet(buf).0;
         }
 
         // Transport data: decrypt where it lies.
@@ -580,7 +618,7 @@ impl Tunn {
     ) -> TunnResult<'a> {
         if datagram.is_empty() {
             // Indicates a repeated call
-            return self.send_queued_packet(dst);
+            return self.send_queued_packet(dst).0;
         }
 
         let mut cookie = [0u8; COOKIE_REPLY_SZ];
@@ -844,38 +882,45 @@ impl Tunn {
         }
     }
 
-    /// Get a packet from the queue, and try to encapsulate it
-    fn send_queued_packet<'a>(&mut self, dst: &'a mut [u8]) -> TunnResult<'a> {
-        if let Some(packet) = self.dequeue_packet() {
-            match self.encapsulate(&packet, dst) {
-                TunnResult::Err(_) => {
-                    // On error, return packet to the queue
-                    self.requeue_packet(packet);
-                }
-                r => return r,
+    /// Encapsulates the next queued packet, returning its local tag only for transport data.
+    /// If encapsulation fails, retains the packet for retry and returns [`TunnResult::Done`].
+    pub fn send_queued_packet<'a>(
+        &mut self,
+        dst: &'a mut [u8],
+    ) -> (TunnResult<'a>, Option<NonZeroU64>) {
+        let Some(packet) = self.packet_queue.pop_front() else {
+            return (TunnResult::Done, None);
+        };
+        // Only a sending session and nonempty plaintext can produce a data packet.
+        let tag = packet
+            .tag
+            .filter(|_| self.has_session() && !packet.plaintext.is_empty());
+        match self.encapsulate_with_tag(&packet.plaintext, dst, packet.tag) {
+            TunnResult::Err(_) => {
+                self.requeue_packet(packet);
+                (TunnResult::Done, None)
             }
+            result => (result, tag),
         }
-        TunnResult::Done
     }
 
     /// Push packet to the back of the queue
-    fn queue_packet(&mut self, packet: &[u8]) {
+    fn queue_packet(&mut self, plaintext: &[u8], tag: Option<NonZeroU64>) {
         if self.packet_queue.len() < MAX_QUEUE_DEPTH {
             // Drop if too many are already in queue
-            self.packet_queue.push_back(packet.to_vec());
+            self.packet_queue.push_back(QueuedPacket {
+                plaintext: plaintext.to_vec(),
+                tag,
+            });
         }
     }
 
     /// Push packet to the front of the queue
-    fn requeue_packet(&mut self, packet: Vec<u8>) {
+    fn requeue_packet(&mut self, packet: QueuedPacket) {
         if self.packet_queue.len() < MAX_QUEUE_DEPTH {
             // Drop if too many are already in queue
             self.packet_queue.push_front(packet);
         }
-    }
-
-    fn dequeue_packet(&mut self) -> Option<Vec<u8>> {
-        self.packet_queue.pop_front()
     }
 
     #[allow(
