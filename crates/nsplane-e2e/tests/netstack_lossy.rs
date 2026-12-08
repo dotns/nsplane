@@ -69,14 +69,11 @@ const UDP_GAP: Duration = Duration::from_millis(500);
 
 /// Two stack nodes whose link drops `permille` of the data messages in each direction, and
 /// the count of messages dropped so far.
-async fn lossy_pair(
-    permille: u64,
-    paced: bool,
-) -> TestResult<(StackNode, StackNode, Arc<AtomicU64>)> {
+async fn lossy_pair(permille: u64) -> TestResult<(StackNode, StackNode, Arc<AtomicU64>)> {
     let dropped = Arc::new(AtomicU64::new(0));
     let (a, b) = stack_pair_over(
         DEFAULT_MTU,
-        |config| config.tcp_send_pacing = paced,
+        |_| {},
         |link| LossyTransport::new(link, permille, Arc::clone(&dropped)),
         |builder| builder,
     )
@@ -213,7 +210,7 @@ async fn parallel_echo_with_loss() -> TestResult {
 /// The reference: 8 MiB over a loss-free link.
 #[tokio::test]
 async fn bulk_tcp_without_loss() -> TestResult {
-    let (a, b, dropped) = lossy_pair(0, false).await?;
+    let (a, b, dropped) = lossy_pair(0).await?;
     bulk_tcp(&b, &a, BULK, TRANSFER).await?;
     assert_eq!(dropped.load(Ordering::Relaxed), 0);
     Ok(())
@@ -223,7 +220,7 @@ async fn bulk_tcp_without_loss() -> TestResult {
 /// within [`LOSSY_BOUND`].
 #[tokio::test]
 async fn bulk_tcp_with_loss() -> TestResult {
-    let (a, b, dropped) = lossy_pair(LOSS_PERMILLE, false).await?;
+    let (a, b, dropped) = lossy_pair(LOSS_PERMILLE).await?;
     bulk_tcp(&b, &a, BULK, LOSSY_BOUND).await?;
     assert!(
         dropped.load(Ordering::Relaxed) > 0,
@@ -240,7 +237,7 @@ async fn bulk_tcp_with_loss() -> TestResult {
 /// least 1 s, doubled after a timeout).
 #[tokio::test]
 async fn bulk_tcp_with_heavy_loss() -> TestResult {
-    let (a, b, dropped) = lossy_pair(HEAVY_LOSS_PERMILLE, true).await?;
+    let (a, b, dropped) = lossy_pair(HEAVY_LOSS_PERMILLE).await?;
     bulk_tcp(&b, &a, BULK, HEAVY_LOSS_BOUND).await?;
     assert!(
         dropped.load(Ordering::Relaxed) > 0,
@@ -255,7 +252,7 @@ async fn bulk_tcp_with_heavy_loss() -> TestResult {
 #[ignore = "measurement; run in release with --nocapture"]
 async fn throughput() -> TestResult {
     for permille in [0, 10, 30] {
-        let (a, b, dropped) = lossy_pair(permille, false).await?;
+        let (a, b, dropped) = lossy_pair(permille).await?;
         let len = if permille == 0 {
             THROUGHPUT_BULK
         } else {
@@ -290,7 +287,7 @@ async fn throughput() -> TestResult {
         dropped.load(Ordering::Relaxed)
     );
 
-    let (a, b, _) = lossy_pair(0, false).await?;
+    let (a, b, _) = lossy_pair(0).await?;
     let (received, elapsed) = udp_burst(&b, &a).await?;
     println!(
         "udp: {received} of {DATAGRAMS} datagrams of {DATAGRAM} B in {elapsed:.2?} = {:.1} MB/s",
