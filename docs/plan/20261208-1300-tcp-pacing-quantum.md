@@ -1,6 +1,6 @@
 # 20261208-1300-tcp-pacing-quantum Improve high-rate TCP pacing
 
-- **status**: implementing
+- **status**: completed
 - **createdAt**: 2026-12-08 13:04
 - **approvedAt**: 2026-12-08 13:05
 - **relatedTask**: 20261208-1300-tcp-pacing-quantum
@@ -45,3 +45,11 @@ would batch eligible sends, and the latter would add platform integration.
 ## Annotations
 
 The owner authorized the local implementation and verification in the request.
+
+## Verification
+
+The fixed sender retained at least 92% of unpaced throughput and used at
+most 7% more CPU per delivered bit in the in-memory trials. It recovered
+the Egress direct floor and delivered 15.19 Mbit/s through the 20 Mbit/s
+ingress policer at 40 ms. The deterministic pacing tests failed on the
+original implementation and passed with the fork patch.
