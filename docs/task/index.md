@@ -193,3 +193,5 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261203-0524-tcp-sack-dependency Ship TCP window tuning with selective recovery**](20261203-0524-tcp-sack-dependency.md) `P1`
 
 - [x] [**20261208-0448-fixed-ring-tcp-pacing Expose fixed-ring TCP pacing**](20261208-0448-fixed-ring-tcp-pacing.md) `P1`
+
+- [x] [**20261208-1223-paced-loss-recovery Cover paced TCP loss recovery**](20261208-1223-paced-loss-recovery.md) `P1`
