@@ -95,6 +95,7 @@ async fn next_segment(source: &mut NetStackSource, wait: Duration) -> Option<See
 async fn an_ack_past_a_zero_window_reopens_the_send_window() -> TestResult {
     // Retransmission timers stay out of the way: only the remote's ACK can move data.
     let config = NetStackConfig {
+        tcp_send_pacing: true,
         tcp_rx_buffer: Some(1320),
         tcp_min_rto: Duration::from_secs(10),
         tcp_initial_rto: Duration::from_secs(10),
@@ -190,5 +191,120 @@ async fn an_ack_past_a_zero_window_reopens_the_send_window() -> TestResult {
         "the acknowledgement was not taken"
     );
     assert!(data.payload > 1, "only a window probe was sent");
+    Ok(())
+}
+
+/// Establish through the listener or an explicit-port active connect, then observe
+/// the next new-data segment with a measured RTT and congestion credit.
+async fn pending_writes(config: NetStackConfig, active: bool, paced: bool) -> TestResult {
+    let (stack, handle) = NetStack::new(config);
+    let (mut source, sink) = stack.split();
+    let mut incoming = handle.incoming_tcp();
+    let send = |packet| sink.send(packet, PeerId::new(0));
+    let remote_seq = REMOTE_ISN + 1;
+    let mut conn = if active {
+        let remote = SocketAddr::from((REMOTE, REMOTE_PORT));
+        let connect =
+            tokio::spawn(async move { handle.connect_tcp_from(LOCAL_PORT, remote).await });
+        let syn = next_segment(&mut source, WAIT).await.ok_or("missing SYN")?;
+        sleep(Duration::from_millis(100)).await;
+        send(segment(
+            TcpControl::Syn,
+            REMOTE_ISN,
+            Some(syn.seq + 1),
+            u16::MAX,
+            &[],
+        ))
+        .await?;
+        let ack = next_segment(&mut source, WAIT)
+            .await
+            .ok_or("missing handshake ACK")?;
+        assert_eq!(ack.ack, Some(remote_seq));
+        connect.await??
+    } else {
+        send(segment(TcpControl::Syn, REMOTE_ISN, None, u16::MAX, &[])).await?;
+        let syn_ack = next_segment(&mut source, WAIT)
+            .await
+            .ok_or("missing SYN-ACK")?;
+        sleep(Duration::from_millis(100)).await;
+        send(segment(
+            TcpControl::None,
+            remote_seq,
+            Some(syn_ack.seq + 1),
+            u16::MAX,
+            &[],
+        ))
+        .await?;
+        timeout(WAIT, next(&mut incoming))
+            .await?
+            .ok_or("missing accepted connection")?
+    };
+
+    // Sample an RTT before queueing consecutive full-sized segments.
+    conn.write_all(&[1; 1320]).await?;
+    let sample = next_segment(&mut source, WAIT)
+        .await
+        .ok_or("missing RTT sample segment")?;
+    assert_eq!(sample.payload, 1320);
+    sleep(Duration::from_millis(100)).await;
+    let ack = sample.seq + sample.payload;
+    send(segment(
+        TcpControl::None,
+        remote_seq,
+        Some(ack),
+        u16::MAX,
+        &[],
+    ))
+    .await?;
+    conn.write_all(&[2; 8 * 1320]).await?;
+    let data = next_segment(&mut source, WAIT)
+        .await
+        .ok_or("missing bulk data")?;
+    assert_eq!((data.seq, data.payload), (ack, 1320));
+
+    let early = Duration::from_millis(2);
+    if paced {
+        assert!(
+            next_segment(&mut source, early).await.is_none(),
+            "new data escaped pacing"
+        );
+        // The ACK must bypass the pacing deadline and be readable from egress.
+        send(segment(
+            TcpControl::None,
+            remote_seq,
+            Some(ack),
+            u16::MAX,
+            &[3],
+        ))
+        .await?;
+        let control = next_segment(&mut source, early)
+            .await
+            .ok_or("ACK stalled behind pacing")?;
+        assert_eq!((control.ack, control.payload), (Some(remote_seq + 1), 0));
+    }
+    let next = next_segment(&mut source, if paced { WAIT } else { early })
+        .await
+        .ok_or("pending data did not drain")?;
+    assert_eq!((next.seq, next.payload), (data.seq + data.payload, 1320));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn listener_and_active_connect_respect_pacing_with_pending_writes() -> TestResult {
+    use crate::{TcpAutoTune, TcpMemoryBudget};
+
+    for active in [false, true] {
+        pending_writes(config(LOCAL), active, false).await?;
+        let paced = NetStackConfig {
+            tcp_send_pacing: true,
+            ..config(LOCAL)
+        };
+        pending_writes(paced, active, true).await?;
+        let tuned = NetStackConfig {
+            tcp_auto_tune: Some(TcpAutoTune::new(TcpMemoryBudget::new(16 << 20, 0)?)?),
+            ..config(LOCAL)
+        };
+        pending_writes(tuned, active, true).await?;
+    }
     Ok(())
 }

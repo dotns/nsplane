@@ -1052,3 +1052,7 @@ Window tuning ships with selective recovery: `nsplane-netstack` pins smoltcp for
 that source. Pacing stays on for tuned sockets; fixed-buffer sockets negotiate SACK
 without pacing, since pacing them showed no consistent gain. PMA task
 `20261203-0524-tcp-sack-dependency`.
+
+## 2026-12-08 05:00 UTC [progress]
+
+Expose TCP send pacing for fixed socket buffers and retain automatic pacing for tuned buffers.

@@ -64,7 +64,7 @@ async fn wire(mut source: impl PacketSource, sink: impl PacketSink) -> io::Resul
 
 /// Two stack nodes over two engines on a loss-free channel link.
 async fn engine_pair() -> TestResult<(StackNode, StackNode)> {
-    stack_pair_over(DEFAULT_MTU, |link| link, |builder| builder).await
+    stack_pair_over(DEFAULT_MTU, |_| {}, |link| link, |builder| builder).await
 }
 
 /// Streams `len` pattern bytes from `client` to a connection `server` accepts at `target`

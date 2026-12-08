@@ -51,6 +51,7 @@ enum Held {
 async fn held_pair(
     slot: Duration,
     held: Held,
+    paced: bool,
 ) -> TestResult<(StackNode, StackNode, Arc<AtomicU64>)> {
     let sent = Arc::new(AtomicU64::new(0));
     let ignored = Arc::new(AtomicU64::new(0));
@@ -58,6 +59,7 @@ async fn held_pair(
     let first = AtomicBool::new(true);
     let (receiver, sender) = stack_pair_over(
         DEFAULT_MTU,
+        |config| config.tcp_send_pacing = paced,
         |link| {
             if first.swap(false, Ordering::Relaxed) {
                 HeldTransport::new(link, Some(slot), AWAKE, Arc::clone(&ignored))
@@ -75,7 +77,7 @@ async fn held_pair(
 /// [`BULK`] bytes over a link held as `held` complete within [`BOUND`] with at most
 /// [`SEGMENTS`] full-size segments sent.
 async fn completes(held: Held) -> TestResult {
-    let (receiver, sender, sent) = held_pair(SLOT, held).await?;
+    let (receiver, sender, sent) = held_pair(SLOT, held, true).await?;
     bulk_tcp(&sender, &receiver, BULK, BOUND).await?;
     let sent = sent.load(Ordering::Relaxed);
     assert!(
@@ -104,7 +106,8 @@ async fn bulk_tcp_with_held_acknowledgements() -> TestResult {
 async fn report() -> TestResult {
     for held in [Held::Both, Held::Return] {
         for slot in [10, 100, 300, 1000] {
-            let (receiver, sender, sent) = held_pair(Duration::from_millis(slot), held).await?;
+            let (receiver, sender, sent) =
+                held_pair(Duration::from_millis(slot), held, false).await?;
             let line = match bulk_tcp(&sender, &receiver, BULK, REPORT_LIMIT).await {
                 Ok(elapsed) => format!("{elapsed:.2?}"),
                 Err(e) => format!("failed: {e}"),

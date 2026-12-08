@@ -19,7 +19,8 @@ async fn connected(
     client: IpAddr,
 ) -> Result<(NetStackHandle, RawPeer, SocketHandle, TcpConnection), Box<dyn Error>> {
     let prefix = if server.is_ipv4() { 32 } else { 128 };
-    let config = NetStackConfig::new(vec![(server, prefix)], 1360);
+    let mut config = NetStackConfig::new(vec![(server, prefix)], 1360);
+    config.tcp_send_pacing = true;
     let (handle, mut peer) = RawPeer::start_at(config, client, 11);
     let mut incoming = handle.incoming_tcp();
     let socket = peer.connect(server, SERVER_PORT, CLIENT_PORT)?;
