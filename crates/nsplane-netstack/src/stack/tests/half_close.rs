@@ -11,6 +11,7 @@ async fn connect_half_close(
 ) -> Result<(TcpConnection, RawPeer, SocketHandle), Box<dyn Error>> {
     let server_ip = Ipv4Addr::new(10, 9, 0, 1);
     let mut config = config(server_ip);
+    config.tcp_send_pacing = true;
     if let Some(stream_buffer) = stream_buffer {
         config.stream_buffer = stream_buffer;
     }

@@ -129,8 +129,9 @@ impl Driver {
             .as_ref()
             .map(|tuning| tuning.max);
         let rto = self.settings.tcp_rto;
+        let send_pacing = self.settings.tcp_send_pacing;
         let handle = self.sockets.try_add_tcp(rx + tx, || {
-            let mut socket = new_tcp_socket(rx, tx, rto, window_max);
+            let mut socket = new_tcp_socket(rx, tx, rto, window_max, send_pacing);
             socket.set_timeout(Some(CONNECT_TIMEOUT));
             socket
                 .connect(
