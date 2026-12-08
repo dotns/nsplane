@@ -169,8 +169,7 @@ fn a_handshake_initiation_written_into_a_packet_carries_neither() {
         assert_eq!(initiation.as_packet()[0], 1);
         assert_eq!((initiation.tag(), initiation.is_tracked()), (None, false));
 
-        // The queued packet goes out once the session is up, untagged: the tunnel's queue
-        // keeps bytes only.
+        // The keepalive is untagged. The queued packet keeps its tag and stays untracked.
         let data = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&data);
         net.set_interceptor(move |datagram| {
@@ -183,9 +182,7 @@ fn a_handshake_initiation_written_into_a_packet_carries_neither() {
         let initiation = sent.into_iter().next().unwrap();
         net.receive(1, initiation.arrival, initiation.data);
         net.pump();
-        let data = data.lock().unwrap();
-        assert!(!data.is_empty());
-        assert!(data.iter().all(|seen| *seen == (None, false)), "{data:?}");
+        assert_eq!(*data.lock().unwrap(), [(None, false), (tag(5), false)]);
         assert_eq!(net.take_delivered(1).len(), 1);
     }
 }

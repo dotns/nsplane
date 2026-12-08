@@ -29,7 +29,8 @@ pub(crate) enum Outcome {
 
 /// Seals the local packet in `buf[DATA_HEADER_SZ..DATA_HEADER_SZ + len]` in place.
 pub(crate) fn seal(tunnel: &mut Tunn, buf: &mut PacketBuf, len: usize) -> Outcome {
-    sealed_outcome(tunnel.encapsulate_in_place(buf.as_packet_mut(), len))
+    let tag = buf.tag();
+    sealed_outcome(tunnel.encapsulate_in_place_with_tag(buf.as_packet_mut(), len, tag))
 }
 
 /// Opens the transport data message in `buf`, received on `path`, in place.
@@ -105,7 +106,8 @@ impl CryptoJob {
     /// on peer `peer`'s `tunnel`: reserves its counter, or finishes it at once without a
     /// session (queued behind a handshake).
     pub(crate) fn seal(peer: PeerId, tunnel: &mut Tunn, mut buf: PacketBuf, len: usize) -> Self {
-        let stage = match tunnel.reserve_in_place(buf.as_packet_mut(), len) {
+        let tag = buf.tag();
+        let stage = match tunnel.reserve_in_place_with_tag(buf.as_packet_mut(), len, tag) {
             Reservation::Seal(ticket) => Stage::Seal(ticket),
             Reservation::Done(result) => Stage::Done(sealed_outcome(result)),
         };
