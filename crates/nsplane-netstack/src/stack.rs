@@ -261,6 +261,7 @@ impl Driver {
             rx_buffer: self.settings.tcp_rx_buffer(),
             tx_buffer: self.settings.tcp_tx_buffer(),
             rto: self.settings.tcp_rto,
+            send_pacing: self.settings.tcp_send_pacing,
         };
         let refused = prepare_tcp_listeners(
             &demand,

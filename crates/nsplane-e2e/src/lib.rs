@@ -827,12 +827,25 @@ impl StackNode {
             EngineBuilder<NetStackSource, NetStackSink>,
         ) -> EngineBuilder<NetStackSource, NetStackSink>,
     ) -> TestResult<Self> {
+        Self::with_stack_config(seed, id, addr, mtu, |_| {}, configure)
+    }
+
+    fn with_stack_config(
+        seed: u8,
+        id: TransportId,
+        addr: SocketAddr,
+        mtu: u16,
+        configure_stack: impl FnOnce(&mut NetStackConfig),
+        configure: impl FnOnce(
+            EngineBuilder<NetStackSource, NetStackSink>,
+        ) -> EngineBuilder<NetStackSource, NetStackSink>,
+    ) -> TestResult<Self> {
         let ip4 = Ipv4Addr::new(10, 0, 0, seed);
         let ip6 = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, u16::from(seed));
-        let (stack, handle) = NetStack::new(NetStackConfig::new(
-            vec![(IpAddr::V4(ip4), 32), (IpAddr::V6(ip6), 128)],
-            mtu,
-        ));
+        let mut config =
+            NetStackConfig::new(vec![(IpAddr::V4(ip4), 32), (IpAddr::V6(ip6), 128)], mtu);
+        configure_stack(&mut config);
+        let (stack, handle) = NetStack::new(config);
         let (source, sink) = stack.split();
         let builder = EngineBuilder::new(source, sink).private_key(StaticSecret::from([seed; 32]));
         let engine = configure(builder).build()?;
@@ -1204,13 +1217,14 @@ impl<T: Transport + 'static> Transport for JitterTransport<T> {
 ///
 /// The nodes are linked by a [`ChannelTransport`] pair with `link` wrapped around each
 /// end (a [`LossyTransport`], say), and `configure` is applied to both engine builders (a
-/// smaller queue capacity, say).
+/// smaller queue capacity, say). `configure_stack` applies to both stack configurations.
 ///
 /// # Panics
 ///
 /// Panics when called outside a tokio runtime.
 pub async fn stack_pair_over<T: Transport>(
     mtu: u16,
+    configure_stack: impl Fn(&mut NetStackConfig),
     link: impl Fn(ChannelTransport) -> T,
     configure: impl Fn(
         EngineBuilder<NetStackSource, NetStackSink>,
@@ -1227,10 +1241,10 @@ pub async fn stack_pair_over<T: Transport>(
     let (link_a, link_b) = ChannelTransport::pair(CAPACITY, a, b);
     let link_a = link(link_a);
     let link_b = link(link_b);
-    let a = StackNode::with_builder(1, a.0, a.1, mtu, |builder| {
+    let a = StackNode::with_stack_config(1, a.0, a.1, mtu, &configure_stack, |builder| {
         configure(builder).transport(link_a)
     })?;
-    let b = StackNode::with_builder(2, b.0, b.1, mtu, |builder| {
+    let b = StackNode::with_stack_config(2, b.0, b.1, mtu, &configure_stack, |builder| {
         configure(builder).transport(link_b)
     })?;
     a.handle
