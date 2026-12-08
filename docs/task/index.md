@@ -196,4 +196,4 @@ Each task is a single line linking to its detail file. All detailed information 
 
 - [x] [**20261208-1223-paced-loss-recovery Cover paced TCP loss recovery**](20261208-1223-paced-loss-recovery.md) `P1`
 
-- [-] [**20261208-1300-tcp-pacing-quantum Improve high-rate TCP pacing**](20261208-1300-tcp-pacing-quantum.md) `P1`
+- [x] [**20261208-1300-tcp-pacing-quantum Improve high-rate TCP pacing**](20261208-1300-tcp-pacing-quantum.md) `P1`

@@ -100,4 +100,4 @@ Each plan is a single line linking to its detail file. All detailed information 
 
 - [x] [**20261208-0448-fixed-ring-tcp-pacing Expose fixed-ring TCP pacing**](20261208-0448-fixed-ring-tcp-pacing.md) `2026-12-08`
 
-- [-] [**20261208-1300-tcp-pacing-quantum Improve high-rate TCP pacing**](20261208-1300-tcp-pacing-quantum.md) `2026-12-08`
+- [x] [**20261208-1300-tcp-pacing-quantum Improve high-rate TCP pacing**](20261208-1300-tcp-pacing-quantum.md) `2026-12-08`
