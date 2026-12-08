@@ -99,3 +99,5 @@ Each plan is a single line linking to its detail file. All detailed information 
 - [x] [**20261203-0524-tcp-sack-dependency Ship TCP window tuning with selective recovery**](20261203-0524-tcp-sack-dependency.md) `2026-12-03`
 
 - [x] [**20261208-0448-fixed-ring-tcp-pacing Expose fixed-ring TCP pacing**](20261208-0448-fixed-ring-tcp-pacing.md) `2026-12-08`
+
+- [-] [**20261208-1300-tcp-pacing-quantum Improve high-rate TCP pacing**](20261208-1300-tcp-pacing-quantum.md) `2026-12-08`

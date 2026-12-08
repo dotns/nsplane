@@ -156,9 +156,8 @@ impl VirtualDevice {
     /// Ingests every queued packet, giving smoltcp one egress turn after each one (and one
     /// turn if nothing was queued).
     ///
-    /// A single egress turn sends at most one packet per socket, so the work per ingested
-    /// packet stays bounded and the backlog cannot be flooded by one call; smoltcp's own
-    /// `poll` would drain all egress instead.
+    /// Each egress turn makes one bounded pass over the sockets. The device stops
+    /// locally originated sends before they consume the ingress reply reserve.
     pub(crate) fn poll_interface(
         &mut self,
         interface: &mut Interface,
