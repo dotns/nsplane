@@ -789,7 +789,9 @@ async fn retired_drops_counts_everything_discarded_for_revoked_flows() -> TestRe
 async fn graceful_release_keeps_final_ack_pending_until_source_takes_it() -> TestResult {
     let server: SocketAddrV4 = "10.9.60.1:80".parse()?;
     let client_addr: SocketAddrV4 = "10.9.60.2:49152".parse()?;
-    let (handle, mut peer) = start(config(*server.ip()), *client_addr.ip());
+    let mut paced = config(*server.ip());
+    paced.tcp_send_pacing = true;
+    let (handle, mut peer) = start(paced, *client_addr.ip());
     let mut incoming = handle.incoming_tcp();
     let (mut conn, client) = accept(&handle, &mut incoming, &mut peer, server, client_addr).await?;
     let control = conn.control();

@@ -124,6 +124,9 @@ pub struct NetStackConfig {
     /// Opt into on-demand TCP socket buffers. Overrides the fixed receive and send
     /// sizes. Default `None` preserves the fixed sizes and packet queues.
     pub tcp_auto_tune: Option<TcpAutoTune>,
+    /// Pace new TCP data using the measured RTT and congestion window, including with
+    /// fixed socket buffers. Default `false`. TCP autotuning always enables pacing.
+    pub tcp_send_pacing: bool,
     /// Bytes all TCP connections of the stack together hold in their send buffers (sent
     /// and not acknowledged yet, or waiting for the window), split evenly between the
     /// connections that have data to send. Each connection gets at least one IPv4 MSS
@@ -477,6 +480,7 @@ impl Default for NetStackConfig {
             tcp_rx_buffer: None,
             tcp_tx_buffer: None,
             tcp_auto_tune: None,
+            tcp_send_pacing: false,
             tcp_send_budget: None,
             tcp_min_rto: DEFAULT_RTO,
             tcp_initial_rto: DEFAULT_RTO,
@@ -508,6 +512,7 @@ pub(crate) struct Settings {
     tcp_rx_buffer: usize,
     tcp_tx_buffer: usize,
     pub(crate) tcp_auto_tune: Option<TcpAutoTune>,
+    pub(crate) tcp_send_pacing: bool,
     pub(crate) tcp_send_budget: Option<usize>,
     pub(crate) tcp_rto: TcpRto,
     pub(crate) max_udp_flows: usize,
@@ -671,6 +676,7 @@ impl Settings {
             tcp_tx_buffer: tcp_auto_tune
                 .as_ref()
                 .map_or_else(|| tcp_buffer(config.tcp_tx_buffer), |t| t.start),
+            tcp_send_pacing: config.tcp_send_pacing || tcp_auto_tune.is_some(),
             tcp_auto_tune,
             tcp_send_budget: config.tcp_send_budget,
             tcp_rto: TcpRto::new(config.tcp_min_rto, config.tcp_initial_rto),

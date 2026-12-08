@@ -19,6 +19,7 @@ pub(super) struct Pool {
     pub(super) tx_buffer: usize,
     pub(super) window_max: Option<usize>,
     pub(super) rto: TcpRto,
+    pub(super) send_pacing: bool,
 }
 
 pub(super) const fn tcp_listener_ready_for_promotion(state: tcp::State) -> bool {
@@ -34,6 +35,7 @@ pub(super) fn new_tcp_socket(
     tx_buffer: usize,
     rto: TcpRto,
     window_max: Option<usize>,
+    send_pacing: bool,
 ) -> tcp::Socket<'static> {
     let rx_buf = tcp::SocketBuffer::new(vec![0u8; rx_buffer]);
     let tx_buf = tcp::SocketBuffer::new(vec![0u8; tx_buffer]);
@@ -41,8 +43,8 @@ pub(super) fn new_tcp_socket(
     if let Some(max) = window_max {
         socket.set_receive_window_scale_for(max);
         socket.set_receive_timestamps(true);
-        socket.set_send_pacing(true);
     }
+    socket.set_send_pacing(send_pacing);
     // smoltcp's default 10 ms delayed ACK withholds window updates until expiry, stalling
     // a far sender that filled the receive window (one ack delay per window over a
     // high-RTT overlay); Nagle adds an RTT of coalescing latency. A relay wants neither.
@@ -236,8 +238,13 @@ pub(super) fn ensure_tcp_listeners(
     let mut added = 0;
     for _ in 0..add {
         let result = sockets.try_add_tcp(pool.rx_buffer + pool.tx_buffer, || {
-            let mut socket =
-                new_tcp_socket(pool.rx_buffer, pool.tx_buffer, pool.rto, pool.window_max);
+            let mut socket = new_tcp_socket(
+                pool.rx_buffer,
+                pool.tx_buffer,
+                pool.rto,
+                pool.window_max,
+                pool.send_pacing,
+            );
             let _ = socket.listen(port);
             socket.set_timeout(Some(HANDSHAKE_TIMEOUT));
             Ok(socket)

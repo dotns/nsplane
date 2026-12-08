@@ -37,6 +37,7 @@ async fn jitter_pair(
     let sent = Arc::new(AtomicU64::new(0));
     let (a, b) = stack_pair_over(
         DEFAULT_MTU,
+        |_| {},
         |link| JitterTransport::new(link, delay, jitter, Arc::clone(&sent)),
         |builder| builder,
     )

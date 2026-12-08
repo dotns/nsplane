@@ -5,6 +5,7 @@ use super::*;
 /// A configuration whose sockets resend an unanswered SYN or SYN-ACK after 50 ms.
 fn config_with_rto(ip: Ipv4Addr) -> NetStackConfig {
     NetStackConfig {
+        tcp_send_pacing: true,
         tcp_min_rto: Duration::from_millis(20),
         tcp_initial_rto: Duration::from_millis(50),
         ..config(ip)
@@ -17,13 +18,13 @@ const RESEND_WITHIN: Duration = Duration::from_millis(500);
 #[test]
 fn new_sockets_get_the_configured_rto_bounds() {
     let settings = Settings::new(config_with_rto(Ipv4Addr::new(10, 9, 7, 1)));
-    let socket = new_tcp_socket(1320, 1320, settings.tcp_rto, None);
+    let socket = new_tcp_socket(1320, 1320, settings.tcp_rto, None, settings.tcp_send_pacing);
     assert_eq!(socket.min_rto(), SmolDuration::from_millis(20));
     assert_eq!(socket.initial_rto(), SmolDuration::from_millis(50));
 
     // The defaults are smoltcp's own.
     let settings = Settings::new(NetStackConfig::default());
-    let socket = new_tcp_socket(1320, 1320, settings.tcp_rto, None);
+    let socket = new_tcp_socket(1320, 1320, settings.tcp_rto, None, settings.tcp_send_pacing);
     let default = tcp::Socket::new(
         tcp::SocketBuffer::new(vec![0; 1]),
         tcp::SocketBuffer::new(vec![0; 1]),
