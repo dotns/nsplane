@@ -1064,3 +1064,10 @@ rounding and short driver waits. The local dependency patch uses
 microsecond ACK RTT and a bounded send quantum. The in-memory throughput
 and CPU floors and the 40 ms policer comparison passed. The workspace
 dependency tag remains at its released revision.
+
+## 2026-12-08 13:46 [progress]
+
+The local paced send patch resumes socket scans after transmit exhaustion
+and requires fresh ACK RTT evidence before enabling the fast pacing paths.
+The fairness, idle restart, and late-probe tests passed, and the high-rate
+and policed comparisons met their targets.
