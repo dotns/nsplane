@@ -757,6 +757,55 @@ fn forward(from: &mut Core, to: &mut Core, crypto_jobs: bool) -> Vec<MessageKind
 }
 
 #[test]
+fn handshake_replay_keeps_packet_tags() {
+    let tags = [
+        std::num::NonZeroU64::new(17),
+        None,
+        std::num::NonZeroU64::new(29),
+    ];
+    let mut replayed_tags = Vec::new();
+    for crypto_jobs in [false, true] {
+        let [mut a, mut b] = core_pair(crypto_jobs);
+        let mut sent = Vec::new();
+        for (len, tag) in (100..103).zip(tags) {
+            let mut packet = local_packet(len);
+            packet.set_tag(tag);
+            sent.push(packet.as_packet().to_vec());
+            feed(&mut a, Input::Local { packet }, crypto_jobs);
+        }
+
+        let [init] = transmits(&mut a).try_into().unwrap();
+        assert_eq!(message_kind(init.as_packet()), MessageKind::HandshakeInit);
+        assert_eq!(init.tag(), None);
+        feed(
+            &mut b,
+            Input::Datagram {
+                path: path(0),
+                data: init,
+            },
+            crypto_jobs,
+        );
+        assert_eq!(
+            forward(&mut b, &mut a, crypto_jobs),
+            [MessageKind::HandshakeResponse]
+        );
+
+        let [keepalive, first, second, third] = transmits(&mut a).try_into().unwrap();
+        assert_eq!(message_kind(keepalive.as_packet()), MessageKind::Keepalive);
+        assert_eq!(keepalive.tag(), None);
+        replayed_tags.push([first.tag(), second.tag(), third.tag()]);
+        for data in [keepalive, first, second, third] {
+            a.outputs.push_back(Output::Transmit {
+                path: path(1),
+                data,
+            });
+        }
+        assert_eq!(pump(&mut [a, b])[1], sent);
+    }
+    assert_eq!(replayed_tags, [tags, tags]);
+}
+
+#[test]
 fn a_responder_sends_its_queued_packets_once_the_session_is_confirmed() {
     for crypto_jobs in [false, true] {
         let [mut a, mut b] = core_pair(crypto_jobs);

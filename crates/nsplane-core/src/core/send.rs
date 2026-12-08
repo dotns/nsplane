@@ -385,9 +385,9 @@ impl Core {
         };
         loop {
             let mut buf = self.pool.get_len(BUF_SIZE);
-            let queued =
-                peer.tunnel_mut()
-                    .decapsulate(None, &[], &mut buf.with_headroom_mut()[HEADROOM..]);
+            let (queued, tag) = peer
+                .tunnel_mut()
+                .send_queued_packet(&mut buf.with_headroom_mut()[HEADROOM..]);
             let TunnResult::WriteToNetwork(packet) = queued else {
                 return self.pool.put(buf);
             };
@@ -398,6 +398,7 @@ impl Core {
             }
             let len = packet.len();
             buf.set_len(len);
+            buf.set_tag(tag);
             transmit(
                 &mut self.outputs,
                 &mut self.pool,
