@@ -487,6 +487,7 @@ mod holds_and_unbound;
 mod ipv6_flows;
 mod ipv6_packets;
 mod model;
+mod outbound_tcp;
 mod packets_fragments;
 mod peer_keyed;
 mod properties;
