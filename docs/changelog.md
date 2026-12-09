@@ -1087,3 +1087,11 @@ counts at once after the owner fences its output. An identified flow survives an
 Enforce-to-Observe downgrade, and its owner can still clean it up. UDP is deferred. The ns
 review answers found that main already passes consumer FIN and RST through the same gate
 entry.
+
+## 2026-12-09 09:53 [decision]
+
+Outbound TCP identities go only to the evaluation that creates the lifetime. The PR review
+showed that adopting an untracked flow let one identity reach several callers. A later SYN
+now reports none, whatever its sequence number, and untracked flows are never adopted.
+Retirement does not drop remembered first fragments, so later fragments pass until their
+own deadline. The race test now proves overlap with counters.

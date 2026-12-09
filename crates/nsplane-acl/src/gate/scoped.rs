@@ -220,19 +220,23 @@ impl FlowGate {
         self.evaluate_in(PacketDirection::Outbound, peer, packet, selection, None)
     }
 
-    /// Evaluate as in [`Self::evaluate_outbound_in`], also capturing the
-    /// exact authorization of an enforced, unfragmented initial TCP SYN the
-    /// local side sends (SYN without ACK, FIN or RST). An allowed
-    /// retransmission of that SYN reports the same identity, including for a
-    /// live flow opened by an earlier call without one, which this call
-    /// adopts. Every other packet and every other decision report `None`.
+    /// Evaluate as in [`Self::evaluate_outbound_in`], also returning the
+    /// identity of the lifetime an enforced, unfragmented initial TCP SYN
+    /// the local side sends (SYN without ACK, FIN or RST) creates.
     ///
-    /// The identity names one lifetime per five-tuple: while it is closing, a
-    /// new SYN on the tuple is denied [`GateReason::ReverseNewFlow`] until
-    /// [`Self::retire_outbound_tcp`] or expiry releases it. From then on the
-    /// flow's FIN and RST progress comes only from
-    /// [`Self::close_outbound_tcp`]; FIN and RST flags of packets on the tuple
-    /// leave it unchanged.
+    /// Only the evaluation that creates the lifetime receives its identity,
+    /// and that caller is its one owner. A later SYN matching a live
+    /// lifetime, whoever sends it and with any sequence number, the owner's
+    /// own retransmission included, reports `None` and leaves the lifetime's
+    /// identity unchanged. A live flow opened without an identity is never
+    /// adopted. Every other packet and every other decision report `None`.
+    ///
+    /// One lifetime exists per five-tuple: while it is closing, a new SYN on
+    /// the tuple is denied [`GateReason::ReverseNewFlow`] until
+    /// [`Self::retire_outbound_tcp`] or expiry releases it. The flow's FIN and
+    /// RST progress comes only from [`Self::close_outbound_tcp`]; FIN and RST
+    /// flags of packets on the tuple leave it unchanged, so the owner must end
+    /// the lifetime with [`Self::retire_outbound_tcp`] or let it expire.
     #[must_use]
     pub fn evaluate_outbound_in_with_tcp_flow(
         &self,

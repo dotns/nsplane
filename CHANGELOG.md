@@ -23,7 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ships only together with it.
 
 - nsplane-acl: exact outbound TCP flows. `FlowGate::evaluate_outbound_in_with_tcp_flow`
-  returns the `TcpFlowId` of an enforced, locally sent initial SYN.
+  returns the `TcpFlowId` to the one evaluation whose enforced, locally sent
+  initial SYN creates the flow; later SYNs on the flow report none.
   `close_outbound_tcp` records close evidence by initiator/responder role, and
   `retire_outbound_tcp` releases that exact flow and its per-peer and global
   counts at once after the owner fences its output.

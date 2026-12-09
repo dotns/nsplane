@@ -16,8 +16,9 @@ outbound identity for TCP only.
 
 - Issue the identity from `evaluate_outbound_in_with_tcp_flow`, through the shared
   identity slot, only for an enforced allow of an unfragmented SYN without ACK, FIN or
-  RST. The identity is created on insertion, or matched or adopted on a live lifetime,
-  inside the shard critical section.
+  RST that creates the lifetime, inside the shard critical section of the insertion. A
+  later SYN on a live lifetime gets `None`, and an untracked flow is never adopted (PR
+  review rework).
 - Generalize the exact operation by initiator. `close_outbound_tcp` records close
   evidence by role, and `retire_outbound_tcp` removes the matched flow whatever its
   close progress.

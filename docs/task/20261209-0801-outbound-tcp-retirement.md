@@ -91,16 +91,42 @@ nothing changed in the consumer gate code (the membership filters, the node Serv
 
 - complete: `evaluate_outbound_in_with_tcp_flow`, `close_outbound_tcp` and
   `retire_outbound_tcp` follow the review. The gate tests cover issuance and `None` cases,
-  adoption, immediate release with one slot, mismatches, expiry, replacement, close
+  immediate release with one slot, mismatches, expiry, replacement, close
   equivalence with packet observation, republication, the downgrade, the global limit
   across peers, and both orders of retirement against evaluation. A threaded race of
   owners, stale owners and a publishing writer leaves no counted ghost entry. The
   workspace Clippy gate, fmt, the docs, terms and typos checks, the MSRV check and the
   crate tests pass.
 
+### PR review rework
+
+The PR review found that one lifetime could hand its identity to two callers. An untracked
+flow was adopted by a later identity-requesting SYN, every further SYN on the key received
+the same identity, and the race test accepted owners sharing an identity.
+
+- Rule chosen (no adoption): only the evaluation whose SYN creates the outbound lifetime
+  receives its identity. A later SYN matching the live lifetime reports `None` and leaves
+  the identity unchanged, whoever sends it and with any sequence number, the owner's
+  retransmission included; the owner keeps the identity from the creating call. An
+  untracked live flow is never adopted and keeps closing on packet flags. An owner proof by
+  initial sequence number was rejected: a sequence number is not a secret between local
+  callers, and the owner already holds the identity, so the gate needs no extra per-flow
+  state. Inbound issuance is unchanged.
+- Tests: a second caller with any sequence number neither obtains nor uses the owner's
+  identity. No adoption of an untracked flow. The race test gives each owner its own
+  sequence numbers, requires every owner to retire its own lifetime, checks that no identity
+  reached two owners, and asserts counters showing that publications landed inside owner
+  windows, that SYNs contended for another owner's lifetime, and that stale calls were
+  refused. A lock-guarded manual clock expires the untracked flows opened while observing.
+  New cases cover exact IPv6 retirement and denial after a re-upgrade from Observe to
+  Enforce without the grant.
+- Later fragments: retirement releases the flow, not a remembered first fragment. Later
+  fragments of a datagram admitted before retirement pass until the fragment entry expires.
+  This is documented on `retire_outbound_tcp` and in the reference, and covered by a test.
+
 ### ns follow-up (out of scope here)
 
-- Capture the identity at the first stateful check. The opening path
+- Capture the identity at the first stateful check; only the creating evaluation returns it. The opening path
   (`consumer_opening_policy` / `perform_consumer_write`) can create gate state before the
   carrier write (readiness preflight, timeout, cancellation, backpressure), so the first
   check must use `evaluate_outbound_in_with_tcp_flow` and keep the id with the flow owner.
