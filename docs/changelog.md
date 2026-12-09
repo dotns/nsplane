@@ -1071,3 +1071,9 @@ The local paced send patch resumes socket scans after transmit exhaustion
 and requires fresh ACK RTT evidence before enabling the fast pacing paths.
 The fairness, idle restart, and late-probe tests passed, and the high-rate
 and policed comparisons met their targets.
+
+## 2026-12-09 [dependency]
+
+Move the netstack dependency to fork tag `v0.14.0-nsplane.16` for bounded
+TCP pacing, fair transmit resumption and fresh RTT evidence. The controlled
+clock regression covers loss recovery with fixed-buffer pacing enabled.
