@@ -103,10 +103,11 @@ impl<A: GateAddr> PacketInput<'_, A> {
         scope: &CompiledScope,
         meta: &PacketMeta<A>,
     ) -> Option<&RefCell<Option<TcpFlowId>>> {
+        // An outbound SYN carrying FIN or RST opens no owned lifetime.
         if scope.enforce
-            && self.direction == PacketDirection::Inbound
             && meta.tcp_initial_syn()
             && !meta.more_fragments
+            && (self.direction == PacketDirection::Inbound || !meta.tcp_terminal())
         {
             self.scoping?.tcp_flow
         } else {
@@ -475,7 +476,12 @@ impl FlowGate {
                 }
                 existing.touch::<A>(flow_key.protocol, now, &counts.timeouts);
                 input.found_flow(existing);
-                if let Some(slot) = input.tcp_flow_slot(scope, meta) {
+                // An outbound identity goes only to the evaluation that
+                // creates the lifetime: a later SYN, whoever sends it, neither
+                // receives it nor adopts an untracked flow.
+                if existing.initiator == PacketDirection::Inbound
+                    && let Some(slot) = input.tcp_flow_slot(scope, meta)
+                {
                     slot.replace(Some(
                         existing.tcp_flow.get_or_insert_with(TcpFlowId::new).clone(),
                     ));

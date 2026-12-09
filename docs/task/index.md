@@ -1,6 +1,6 @@
 # nstun - Task List
 
-> Updated: 2026-12-08
+> Updated: 2026-12-09
 
 ## Usage
 
@@ -199,3 +199,5 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261208-1300-tcp-pacing-quantum Improve high-rate TCP pacing**](20261208-1300-tcp-pacing-quantum.md) `P1`
 
 - [x] [**20261208-1338-tcp-pacing-review Preserve paced send fairness and RTT freshness**](20261208-1338-tcp-pacing-review.md) `P1`
+
+- [x] [**20261209-0801-outbound-tcp-retirement Exact close and retirement of outbound TCP gate flows**](20261209-0801-outbound-tcp-retirement.md) `P2`

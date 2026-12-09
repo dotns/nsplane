@@ -102,7 +102,7 @@ pub(super) struct FlowState {
     pub(super) rule: RuleId,
     pub(super) enforced: bool,
     pub(super) close: TcpClose,
-    /// Set when a scoped evaluator requests an identity for this inbound flow.
+    /// Set when a scoped evaluator requests an identity for this TCP flow.
     /// The flow's connection then reports its close progress; FIN and RST
     /// flags of packets matching the tuple no longer change it.
     pub(super) tcp_flow: Option<TcpFlowId>,
