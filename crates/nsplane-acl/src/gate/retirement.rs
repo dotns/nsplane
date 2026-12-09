@@ -135,8 +135,12 @@ impl FlowGate {
     /// The owner calls this only after it has drained or permanently fenced
     /// every output of the lifetime (a queued SYN, a final ACK or RST): a
     /// later SYN on the tuple is evaluated against current policy as a new
-    /// flow and receives a new identity if admitted, and other later packets
-    /// on the tuple are denied as [`GateReason::ReverseNewFlow`].
+    /// flow and receives a new identity if admitted, and other later
+    /// unfragmented packets and first fragments on the tuple are denied as
+    /// [`GateReason::ReverseNewFlow`]. Retirement releases the flow, not a
+    /// remembered first fragment: later fragments of a datagram whose first
+    /// fragment was admitted before retirement still pass until that
+    /// fragment entry expires.
     ///
     /// Scope, peer, tuple, initiator, identity and expiry are matched in one
     /// critical section that also releases the per-peer and global counts.

@@ -1,6 +1,6 @@
 //! Exact identity, close progress and retirement of outbound TCP flows.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::thread;
 use std::time::Instant;
 
@@ -14,6 +14,21 @@ const OTHER_REMOTE: Ipv4Addr = Ipv4Addr::new(100, 64, 0, 3);
 
 fn syn(port: u16) -> Vec<u8> {
     tcp(LOCAL, REMOTE, port, 443, 0x02)
+}
+
+/// A SYN from `port` with the initial sequence number `isn`.
+fn syn_isn(port: u16, isn: u32) -> Vec<u8> {
+    let mut packet = syn(port);
+    packet[24..28].copy_from_slice(&isn.to_be_bytes());
+    packet
+}
+
+/// The identity recorded for the flow from `port` of [`PEER`].
+fn recorded(gate: &FlowGate, port: u16) -> Option<TcpFlowId> {
+    flows(gate)
+        .into_iter()
+        .find(|flow| flow.0 == PEER && flow.1 == port)
+        .and_then(|flow| flow.3)
 }
 
 /// The five-tuple of an outbound segment from `port`, as the SYN was sent.
@@ -109,14 +124,19 @@ fn flows(gate: &FlowGate) -> Vec<(PeerId, u16, Instant, Option<TcpFlowId>)> {
 }
 
 #[test]
-fn an_admitted_outbound_syn_and_its_retransmission_share_one_identity() {
+fn only_the_creating_syn_receives_the_identity() {
     let (gate, _) = default_gate();
     let id = opened(&gate, 40_000);
-    let (again, same) = open(&gate, &syn(40_000));
+    // The owner's retransmission matches the lifetime; the identity it holds
+    // stays the flow's identity and is not handed out again.
+    let (again, none) = open(&gate, &syn(40_000));
     assert_eq!(again.decision, valid());
     assert_eq!(again.rule, Some(RuleId::from("out")));
-    assert_eq!(same, Some(id.clone()));
-    assert_eq!(flows(&gate)[0].3, Some(id));
+    assert_eq!(none, None);
+    assert_eq!(recorded(&gate, 40_000), Some(id.clone()));
+    assert!(close(&gate, 40_000, &id, InitiatorFin));
+    assert!(retire(&gate, 40_000, &id));
+    let _owner = opened(&gate, 40_000);
 
     // Continuation packets in either direction report no identity.
     let ack = tcp(LOCAL, REMOTE, 40_000, 443, 0x10);
@@ -190,19 +210,52 @@ fn only_an_enforced_allow_of_a_clean_unfragmented_syn_has_an_identity() {
 }
 
 #[test]
-fn an_identity_requesting_syn_adopts_an_untracked_live_flow() {
-    let (gate, _) = default_gate();
+fn an_untracked_live_flow_is_never_adopted() {
+    let (gate, clock) = default_gate();
     assert_eq!(
-        gate.evaluate_outbound_in(PEER, &syn(40_000), &selection())
+        gate.evaluate_outbound_in(PEER, &syn_isn(40_000, 1), &selection())
             .decision,
         granted("out")
     );
-    assert_eq!(flows(&gate)[0].3, None);
-    let (again, id) = open(&gate, &syn(40_000));
-    assert_eq!(again.decision, valid());
-    let id = id.unwrap();
-    assert_eq!(flows(&gate)[0].3, Some(id.clone()));
-    assert!(retire(&gate, 40_000, &id));
+    for isn in [1, 2, 3] {
+        let (again, none) = open(&gate, &syn_isn(40_000, isn));
+        assert_eq!((again.decision, none), (valid(), None));
+    }
+    assert_eq!(recorded(&gate, 40_000), None);
+    // The untracked flow keeps closing on packet flags.
+    advance(&clock, 1);
+    assert_eq!(
+        gate.evaluate_inbound(PEER, &tcp(REMOTE, LOCAL, 443, 40_000, 0x04)),
+        valid()
+    );
+    let now = *clock.lock().unwrap();
+    assert_eq!(flows(&gate)[0].2, now + timeouts().tcp_closed);
+    assert_eq!(audit(&gate), (1, 0));
+}
+
+#[test]
+fn a_second_caller_never_obtains_or_uses_the_owners_identity() {
+    let (gate, _) = default_gate();
+    let (first, owner) = open(&gate, &syn_isn(40_000, 1000));
+    assert_eq!(first.decision, granted("out"));
+    let owner = owner.unwrap();
+    // A different caller's SYN on the same key, with any sequence number,
+    // the owner's own retransmission included, gets no identity.
+    for isn in [1000, 2000, 0, u32::MAX] {
+        let (decision, none) = open(&gate, &syn_isn(40_000, isn));
+        assert_eq!((decision.decision, none), (valid(), None));
+        assert_eq!(recorded(&gate, 40_000), Some(owner.clone()));
+    }
+    // Whatever the second caller holds cannot close or retire the flow.
+    let second = opened(&gate, 40_001);
+    let before = flows(&gate);
+    for id in [&second, &TcpFlowId::new()] {
+        assert!(!close(&gate, 40_000, id, Reset));
+        assert!(!retire(&gate, 40_000, id));
+    }
+    assert_eq!(flows(&gate), before);
+    assert!(retire(&gate, 40_000, &owner));
+    assert!(retire(&gate, 40_001, &second));
     assert_eq!(audit(&gate), (0, 0));
 }
 
@@ -296,7 +349,8 @@ fn a_replacement_gets_a_new_identity_the_old_one_cannot_touch() {
     assert!(!close(&gate, 40_000, &old, Reset));
     assert!(!retire(&gate, 40_000, &old));
     assert_eq!(flows(&gate), before);
-    assert_eq!(open(&gate, &syn(40_000)).1, Some(replacement.clone()));
+    assert_eq!(open(&gate, &syn(40_000)).1, None);
+    assert_eq!(recorded(&gate, 40_000), Some(replacement.clone()));
     assert!(retire(&gate, 40_000, &replacement));
 }
 
@@ -383,7 +437,7 @@ fn packet_flags_do_not_close_an_identified_flow() {
         assert_eq!(decision, valid());
     }
     assert_eq!(flows(&gate), before);
-    assert_eq!(open(&gate, &syn(40_000)).1, Some(id));
+    assert_eq!(recorded(&gate, 40_000), Some(id));
 }
 
 #[test]
@@ -397,7 +451,7 @@ fn identities_survive_a_publication_that_keeps_the_flow() {
     let mut changed = two_peer_scope(GateMode::Enforce);
     changed.grants.push(tcp_grant("extra"));
     gate.replace(policy(vec![changed])).unwrap();
-    assert_eq!(open(&gate, &syn(40_000)).1, Some(id.clone()));
+    assert_eq!(recorded(&gate, 40_000), Some(id.clone()));
     assert!(close(&gate, 40_001, &id2, ResponderFin));
     assert!(retire(&gate, 40_000, &id));
     assert!(retire(&gate, 40_001, &id2));
@@ -464,7 +518,7 @@ fn a_downgraded_flow_keeps_its_identity_for_owner_cleanup() {
     // Enforcing again keeps the surviving identity.
     gate.replace(policy(vec![two_peer_scope(GateMode::Enforce)]))
         .unwrap();
-    assert_eq!(open(&gate, &syn(40_001)).1, Some(id2.clone()));
+    assert_eq!(recorded(&gate, 40_001), Some(id2.clone()));
     assert!(retire(&gate, 40_001, &id2));
     assert_eq!(audit(&gate), (0, 0));
 }
@@ -529,116 +583,329 @@ fn retirement_and_evaluation_on_one_tuple_in_either_order() {
     // Evaluated first: the SYN matches the old lifetime, which then retires.
     let (gate, _) = default_gate();
     let old = opened(&gate, 40_000);
-    assert_eq!(open(&gate, &syn(40_000)).1, Some(old.clone()));
+    assert_eq!(
+        open(&gate, &syn(40_000)),
+        (open(&gate, &syn(40_000)).0, None)
+    );
+    assert_eq!(recorded(&gate, 40_000), Some(old.clone()));
     assert!(retire(&gate, 40_000, &old));
     assert_eq!(flows(&gate), Vec::new());
     assert_eq!(audit(&gate), (0, 0));
 }
 
-/// Owners open and retire lifetimes on shared tuples while stale owners
-/// retire and close with old identities and a writer republishes the policy
-/// (unchanged, changed, downgraded): no counted ghost entry remains.
-#[test]
-fn retirement_racing_evaluation_and_publication_leaves_no_ghost() {
-    const PORTS: u16 = 4;
-    const ROUNDS: usize = 400;
-    let gate = FlowGate::new(GateConfig {
-        limits: GateLimits {
-            flows: 6,
-            flows_per_peer: 3,
-            fragments: 16,
-        },
-        ..GateConfig::default()
-    });
-    gate.replace(policy(vec![two_peer_scope(GateMode::Enforce)]))
-        .unwrap();
-    let stale = Arc::new(Mutex::new(Vec::<(PeerId, u16, TcpFlowId)>::new()));
-    let done = Arc::new(AtomicBool::new(false));
-    let target = |peer: PeerId| if peer == PEER { REMOTE } else { OTHER_REMOTE };
-    let tuple_of = move |peer: PeerId, port: u16| {
-        nsplane_packet::IpPacket::parse(&tcp(LOCAL, target(peer), port, 443, 0x02))
+const RACE_PORTS: u16 = 4;
+const RACE_ROUNDS: usize = 400;
+const RACE_EVIDENCE: u64 = 10;
+
+/// State shared by the threads of the race test.
+struct Race {
+    gate: Arc<FlowGate>,
+    clock: Arc<Mutex<Instant>>,
+    /// Owners hold it shared from opening to retirement; time jumps take it
+    /// exclusively, so only flows outside an owner's window expire.
+    window: std::sync::RwLock<()>,
+    stale: Mutex<Vec<(PeerId, u16, TcpFlowId)>>,
+    issued: Mutex<Vec<TcpFlowId>>,
+    done: AtomicBool,
+    started: Instant,
+    publications: AtomicU64,
+    /// Owner operations a publication landed between.
+    overlapped: AtomicU64,
+    /// SYNs that matched another owner's lifetime.
+    contended: AtomicU64,
+    /// Stale calls refused.
+    refused: AtomicU64,
+}
+
+impl Race {
+    fn new() -> Self {
+        let clock = Arc::new(Mutex::new(Instant::now()));
+        let read = Arc::clone(&clock);
+        let gate = FlowGate::with_clock(
+            GateConfig {
+                limits: GateLimits {
+                    flows: 6,
+                    flows_per_peer: 3,
+                    fragments: 16,
+                },
+                ..GateConfig::default()
+            },
+            move || *read.lock().unwrap(),
+        );
+        gate.replace(policy(vec![two_peer_scope(GateMode::Enforce)]))
+            .unwrap();
+        Self {
+            gate,
+            clock,
+            window: std::sync::RwLock::new(()),
+            stale: Mutex::new(Vec::new()),
+            issued: Mutex::new(Vec::new()),
+            done: AtomicBool::new(false),
+            started: Instant::now(),
+            publications: AtomicU64::new(0),
+            overlapped: AtomicU64::new(0),
+            contended: AtomicU64::new(0),
+            refused: AtomicU64::new(0),
+        }
+    }
+
+    fn counters(&self) -> [(&str, u64); 3] {
+        [
+            ("overlapped", self.overlapped.load(Ordering::Relaxed)),
+            ("contended", self.contended.load(Ordering::Relaxed)),
+            ("refused", self.refused.load(Ordering::Relaxed)),
+        ]
+    }
+
+    fn evidence(&self) -> bool {
+        self.counters()
+            .iter()
+            .all(|(_, count)| *count >= RACE_EVIDENCE)
+    }
+
+    fn target(peer: PeerId) -> Ipv4Addr {
+        if peer == PEER { REMOTE } else { OTHER_REMOTE }
+    }
+
+    fn tuple(peer: PeerId, port: u16) -> FiveTuple {
+        nsplane_packet::IpPacket::parse(&tcp(LOCAL, Self::target(peer), port, 443, 0x02))
             .unwrap()
             .five_tuple()
             .unwrap()
-    };
+    }
+
+    /// Open, close and retire lifetimes as owner `index` of `peer`, with its
+    /// own sequence numbers.
+    fn owner(&self, index: usize, peer: PeerId) {
+        let gate = &self.gate;
+        let mut round = 0;
+        while round < RACE_ROUNDS
+            || (!self.evidence() && self.started.elapsed() < Duration::from_secs(30))
+        {
+            let port = 40_000 + u16::try_from(round % usize::from(RACE_PORTS)).unwrap();
+            let isn = u32::try_from(index * 1_000_000 + round).unwrap();
+            round += 1;
+            let mut packet = tcp(LOCAL, Self::target(peer), port, 443, 0x02);
+            packet[24..28].copy_from_slice(&isn.to_be_bytes());
+            let _window = self.window.read().unwrap();
+            let before = self.publications.load(Ordering::SeqCst);
+            let (decision, id) =
+                gate.evaluate_outbound_in_with_tcp_flow(peer, &packet, &selection());
+            let Some(id) = id else {
+                assert!(
+                    !matches!(decision.decision, GateDecision::Enforce { allow: true, .. })
+                        || decision.decision == valid(),
+                    "an admitted SYN has an identity: {decision:?}"
+                );
+                if decision.decision == valid() {
+                    self.contended.fetch_add(1, Ordering::Relaxed);
+                }
+                continue;
+            };
+            self.issued.lock().unwrap().push(id.clone());
+            let (scope, tuple) = (scope_id(), Self::tuple(peer, port));
+            if round % 3 == 0 {
+                assert!(gate.close_outbound_tcp(&scope, peer, tuple, &id, InitiatorFin));
+            }
+            assert!(gate.retire_outbound_tcp(&scope, peer, tuple, &id));
+            if self.publications.load(Ordering::SeqCst) != before {
+                self.overlapped.fetch_add(1, Ordering::Relaxed);
+            }
+            assert!(!gate.retire_outbound_tcp(&scope, peer, tuple, &id));
+            self.stale.lock().unwrap().push((peer, port, id));
+        }
+    }
+
+    /// Close and retire with retired identities; every call is refused.
+    fn stale_owner(&self) {
+        while !self.done.load(Ordering::Relaxed) {
+            let old = self.stale.lock().unwrap().pop();
+            if let Some((peer, port, id)) = old {
+                let tuple = Self::tuple(peer, port);
+                assert!(
+                    !self
+                        .gate
+                        .close_outbound_tcp(&scope_id(), peer, tuple, &id, Reset)
+                );
+                assert!(!self.gate.retire_outbound_tcp(&scope_id(), peer, tuple, &id));
+                self.refused.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Republish the policy unchanged, changed and downgraded, auditing the
+    /// counts each time.
+    fn writer(&self) {
+        let mut changed = two_peer_scope(GateMode::Enforce);
+        changed.grants.push(tcp_grant("extra"));
+        let variants = [
+            two_peer_scope(GateMode::Enforce),
+            changed,
+            two_peer_scope(GateMode::Observe),
+        ];
+        let mut round = 0;
+        while !self.done.load(Ordering::Relaxed) {
+            self.gate
+                .replace(policy(vec![variants[round % variants.len()].clone()]))
+                .unwrap();
+            self.publications.fetch_add(1, Ordering::SeqCst);
+            round += 1;
+            audit(&self.gate);
+            if round % variants.len() == 0 {
+                // Expire the untracked flows opened while observing.
+                let _window = self.window.write().unwrap();
+                *self.clock.lock().unwrap() += timeouts().tcp;
+            }
+        }
+    }
+}
+
+/// Owners with distinct sequence numbers open, close and retire lifetimes on
+/// shared tuples while a stale owner reuses retired identities and a writer
+/// republishes the policy (unchanged, changed, downgraded). Each identity
+/// reaches one owner only, every owner retires its own lifetime, no counted
+/// ghost entry remains, and counters prove the operations overlapped.
+#[test]
+fn retirement_racing_evaluation_and_publication_leaves_no_ghost() {
+    let race = Arc::new(Race::new());
     let owners: Vec<_> = [PEER, OTHER_PEER, PEER, OTHER_PEER]
         .into_iter()
         .enumerate()
         .map(|(index, peer)| {
-            let (gate, stale) = (Arc::clone(&gate), Arc::clone(&stale));
-            thread::spawn(move || {
-                for round in 0..ROUNDS {
-                    let port =
-                        40_000 + u16::try_from((round + index) % usize::from(PORTS)).unwrap();
-                    let packet = tcp(LOCAL, target(peer), port, 443, 0x02);
-                    let (decision, id) =
-                        gate.evaluate_outbound_in_with_tcp_flow(peer, &packet, &selection());
-                    let Some(id) = id else {
-                        assert!(
-                            !matches!(decision.decision, GateDecision::Enforce { allow: true, .. }),
-                            "an enforced allow of a SYN has an identity: {decision:?}"
-                        );
-                        continue;
-                    };
-                    let scope = scope_id();
-                    let tuple = tuple_of(peer, port);
-                    if round % 3 == 0 {
-                        gate.close_outbound_tcp(&scope, peer, tuple, &id, InitiatorFin);
-                    }
-                    // Another owner may have retired the shared lifetime.
-                    gate.retire_outbound_tcp(&scope, peer, tuple, &id);
-                    assert!(!gate.retire_outbound_tcp(&scope, peer, tuple, &id));
-                    stale.lock().unwrap().push((peer, port, id));
-                }
-            })
+            let race = Arc::clone(&race);
+            thread::spawn(move || race.owner(index, peer))
         })
         .collect();
     let stale_owner = {
-        let (gate, stale, done) = (Arc::clone(&gate), Arc::clone(&stale), Arc::clone(&done));
-        thread::spawn(move || {
-            while !done.load(Ordering::Relaxed) {
-                let old = stale.lock().unwrap().pop();
-                if let Some((peer, port, id)) = old {
-                    let tuple = tuple_of(peer, port);
-                    assert!(!gate.close_outbound_tcp(&scope_id(), peer, tuple, &id, Reset));
-                    assert!(!gate.retire_outbound_tcp(&scope_id(), peer, tuple, &id));
-                }
-            }
-        })
+        let race = Arc::clone(&race);
+        thread::spawn(move || race.stale_owner())
     };
     let writer = {
-        let (gate, done) = (Arc::clone(&gate), Arc::clone(&done));
-        thread::spawn(move || {
-            let mut changed = two_peer_scope(GateMode::Enforce);
-            changed.grants.push(tcp_grant("extra"));
-            let variants = [
-                two_peer_scope(GateMode::Enforce),
-                changed,
-                two_peer_scope(GateMode::Observe),
-            ];
-            let mut round = 0;
-            while !done.load(Ordering::Relaxed) {
-                gate.replace(policy(vec![variants[round % variants.len()].clone()]))
-                    .unwrap();
-                round += 1;
-                audit(&gate);
-            }
-        })
+        let race = Arc::clone(&race);
+        thread::spawn(move || race.writer())
     };
     for owner in owners {
         owner.join().unwrap();
     }
-    done.store(true, Ordering::Relaxed);
+    race.done.store(true, Ordering::Relaxed);
     stale_owner.join().unwrap();
     writer.join().unwrap();
 
-    // Every lifetime was retired by its owner or a fellow owner of the tuple
-    // with the same identity; downgraded flows were opened without one and
-    // remain only as untracked entries.
-    let left = flows(&gate);
-    assert!(left.iter().all(|flow| flow.3.is_none()), "{left:?}");
-    assert_eq!(audit(&gate).0, left.len());
-    for (peer, port, id) in stale.lock().unwrap().drain(..) {
-        assert!(!gate.retire_outbound_tcp(&scope_id(), peer, tuple_of(peer, port), &id));
+    assert!(race.evidence(), "{:?}", race.counters());
+    let issued = race.issued.lock().unwrap();
+    for (position, id) in issued.iter().enumerate() {
+        assert!(
+            !issued[position + 1..].contains(id),
+            "an identity reached two owners"
+        );
     }
+    // Every identified lifetime was retired by its owner; flows opened while
+    // observing remain only as untracked entries.
+    let left = flows(&race.gate);
+    assert!(left.iter().all(|flow| flow.3.is_none()), "{left:?}");
+    assert_eq!(audit(&race.gate).0, left.len());
+    for (peer, port, id) in race.stale.lock().unwrap().drain(..) {
+        let tuple = Race::tuple(peer, port);
+        assert!(!race.gate.retire_outbound_tcp(&scope_id(), peer, tuple, &id));
+    }
+}
+
+#[test]
+fn ipv6_outbound_flows_retire_exactly() {
+    let (gate, _) = {
+        let clock = Arc::new(Mutex::new(Instant::now()));
+        let read = Arc::clone(&clock);
+        let gate = FlowGate::with_clock(GateConfig::default(), move || *read.lock().unwrap());
+        gate.replace(policy(vec![open_scope6(GateMode::Enforce)]))
+            .unwrap();
+        (gate, clock)
+    };
+    let syn6 = tcp6(LOCAL6, REMOTE6, 40_000, 443, 0x02);
+    let tuple6 = nsplane_packet::IpPacket::parse(&syn6)
+        .unwrap()
+        .five_tuple()
+        .unwrap();
+    let (opened, id) = gate.evaluate_outbound_in_with_tcp_flow(PEER, &syn6, &selection());
+    assert_eq!(opened.decision, granted("out"));
+    let id = id.unwrap();
+    assert_eq!(
+        gate.evaluate_outbound_in_with_tcp_flow(PEER, &syn6, &selection()),
+        (
+            ScopedDecision {
+                decision: valid(),
+                scope: Some(scope_id()),
+                rule: Some(RuleId::from("out")),
+                generation: 1,
+            },
+            None
+        )
+    );
+    let mut reversed = tuple6;
+    std::mem::swap(&mut reversed.src, &mut reversed.dst);
+    std::mem::swap(&mut reversed.src_port, &mut reversed.dst_port);
+    assert!(!gate.retire_outbound_tcp(&scope_id(), PEER, reversed, &id));
+    assert!(!gate.retire_inbound_tcp(&scope_id(), PEER, reversed, &id));
+    assert!(gate.close_outbound_tcp(&scope_id(), PEER, tuple6, &id, ResponderFin));
+    assert_eq!(audit_families(&gate), (1, 0));
+    assert!(gate.retire_outbound_tcp(&scope_id(), PEER, tuple6, &id));
+    assert!(!gate.retire_outbound_tcp(&scope_id(), PEER, tuple6, &id));
+    assert_eq!(audit_families(&gate), (0, 0));
+    let replacement = gate
+        .evaluate_outbound_in_with_tcp_flow(PEER, &syn6, &selection())
+        .1
+        .unwrap();
+    assert_ne!(replacement, id);
+}
+
+#[test]
+fn a_reupgrade_without_the_grant_denies_and_invalidates_the_identity() {
+    let (gate, _) = default_gate();
+    let id = opened(&gate, 40_000);
+    let mut ungranted = two_peer_scope(GateMode::Observe);
+    ungranted
+        .grants
+        .retain(|grant| grant.id != RuleId::from("out"));
+    gate.replace(policy(vec![ungranted.clone()])).unwrap();
+    assert_eq!(audit(&gate), (0, 0));
+    let (observed, none) = open(&gate, &syn(40_000));
+    assert_eq!(
+        (observed.decision, none),
+        (observe(false, GateReason::NoGrant, None), None)
+    );
+    ungranted.mode = GateMode::Enforce;
+    gate.replace(policy(vec![ungranted])).unwrap();
+    let (denied_syn, none) = open(&gate, &syn(40_000));
+    assert_eq!(
+        (denied_syn.decision, none),
+        (denied(GateReason::NoGrant), None)
+    );
+    assert!(!retire(&gate, 40_000, &id) && !close(&gate, 40_000, &id, Reset));
+    assert_eq!(audit(&gate), (0, 0));
+    gate.replace(policy(vec![two_peer_scope(GateMode::Enforce)]))
+        .unwrap();
+    assert_ne!(opened(&gate, 40_000), id);
+}
+
+/// Retirement releases the flow, not a remembered first fragment: later
+/// fragments of a datagram admitted before retirement pass until that
+/// fragment entry expires.
+#[test]
+fn later_fragments_outlive_retirement_until_their_own_deadline() {
+    let (gate, clock) = default_gate();
+    let id = opened(&gate, 40_000);
+    let data = first_fragment(tcp(LOCAL, REMOTE, 40_000, 443, 0x18), 9);
+    assert_eq!(gate.evaluate_outbound(PEER, &data), valid());
+    assert!(retire(&gate, 40_000, &id));
+    assert_eq!(audit(&gate), (0, 1));
+    assert_eq!(
+        gate.evaluate_outbound(PEER, &tcp(LOCAL, REMOTE, 40_000, 443, 0x18)),
+        denied(GateReason::ReverseNewFlow)
+    );
+    let later = later_fragment(LOCAL, REMOTE, 6, 9);
+    assert_eq!(gate.evaluate_outbound(PEER, &later), valid());
+    advance(&clock, timeouts().fragment.as_secs());
+    assert_eq!(
+        gate.evaluate_outbound(PEER, &later),
+        denied(GateReason::OrphanFragment)
+    );
 }

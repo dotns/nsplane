@@ -372,11 +372,14 @@ tail.
 
 `evaluate_outbound_in_with_tcp_flow` returns a `TcpFlowId` only for an
 enforced allow of an unfragmented initial SYN the local side sends (SYN
-without ACK, FIN or RST). The flow ID is published in the same shard critical
-section that creates the flow, or that matches a live flow of the same
-lifetime. A retransmitted SYN reports the same ID, and a SYN that matches a
-live flow opened without an ID adopts that flow. Holds, denials (capacity
-included), observe-only results and every other packet report `None`.
+without ACK, FIN or RST) that creates the flow. The flow ID is published in
+the same shard critical section as the insertion, and that caller is the
+flow's one owner. A later SYN that matches the live flow reports `None` and
+leaves the ID unchanged, whoever sends it and with any sequence number. This
+includes the owner's own retransmission: the owner keeps the ID from the
+creating call. A live flow opened without an ID is never adopted. Holds,
+denials (capacity included), observe-only results and every other packet
+report `None`.
 
 One lifetime exists per five-tuple. The calls take the tuple in the SYN's
 orientation (local source, remote destination). While the flow is closing, a
@@ -393,7 +396,11 @@ for a clean teardown or an abandoned flow. The owner calls it only after it
 has drained or permanently fenced every output of that lifetime. The call
 matches expiry, scope, peer, tuple, initiator and ID in one critical section,
 and releases the per-peer and global counts exactly once. On a mismatch it
-returns `false` and leaves every flow, deadline and count untouched.
+returns `false` and leaves every flow, deadline and count untouched. After
+retirement, later unfragmented packets and first fragments on the tuple are
+denied `ReverseNewFlow`. Remembered first fragments are not part of the flow:
+later fragments of a datagram whose first fragment was admitted before
+retirement still pass until that fragment entry expires.
 
 The ID survives a publication that keeps the flow. A publication that
 removes the grant or the scope drops the flow and releases its count. After

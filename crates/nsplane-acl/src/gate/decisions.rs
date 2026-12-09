@@ -476,7 +476,12 @@ impl FlowGate {
                 }
                 existing.touch::<A>(flow_key.protocol, now, &counts.timeouts);
                 input.found_flow(existing);
-                if let Some(slot) = input.tcp_flow_slot(scope, meta) {
+                // An outbound identity goes only to the evaluation that
+                // creates the lifetime: a later SYN, whoever sends it, neither
+                // receives it nor adopts an untracked flow.
+                if existing.initiator == PacketDirection::Inbound
+                    && let Some(slot) = input.tcp_flow_slot(scope, meta)
+                {
                     slot.replace(Some(
                         existing.tcp_flow.get_or_insert_with(TcpFlowId::new).clone(),
                     ));
