@@ -9,7 +9,7 @@ a stateful flow gate for bound peers (`gate::FlowGate`, `GateFilter`). Builds on
 
 | Part | Entry points | Supporting types |
 |---|---|---|
-| main | `AclEngine` (`install` / `uninstall` / `fail`, `policy_state`, `with_not_installed`, `rules`, `evaluate`, `store_namespace` / `remove_namespace`, `store_grant` / `remove_grant`, `open_pinhole`, `expire_pinholes`, `clear_all`, `generation`, `pinhole_stats`), `AclFilter` (`new`, `with_config`, `with_scope`, `replace_scopes`, `scope_generation`, `stats`), `FlowTracker` | typed rules `Label`, `LabelSet`, `RuleId`, `Rule`, `ProtocolMatch`, `PortSet`, `IcmpTypes`, `RuleSet`; flows `Flow`, `Transport`, `Decision`, `Matched`; states `PolicyState`, `NotInstalled`; `Protocol`, `IpNet`; identity `PeerIdentity` (`local_identity`), `PeerLabelMap` (`set_local_identity`); namespaces `NamespaceId`, `NamespaceKind`, `NamespacePolicy`, `NamespaceMember`, `OutboundRule`, `Grant`, `GrantEnd`; pinholes `PinholeSpec`, `PinholeGuard`, `PinholeId`, `Direction`, `PinholeError`, `PinholeStats`; scopes `AclFilterScope`, `AclFilterScopes`, `AclFilterScopeError`, `OtherProtocolRule`, `OtherProtocol`; stats `AclFilterStats`, `FlowKey`, `FlowStats`; `reasons`; flow gate (`gate` module, IPv4 and IPv6) `FlowGate` (`new`, `with_clock`, `replace`, `generation`, `evaluate_inbound` / `evaluate_outbound`, `evaluate_inbound_in` / `evaluate_outbound_in`, `evaluate_inbound_in_with_tcp_flow`, `close_inbound_tcp`, `retire_inbound_tcp` / `retire_reset_inbound_tcp`, `find_flow` / `find_flow_in` (either family), `counters`, `enable_events` / `disable_events`), `GateFilter` (`new`, `with_acl`, `with_acl_outbound`, `with_divert`, `gate`, `stats`), `GateDivert`, `DivertedPacket`, `GatePolicy`, `GateScope`, `ScopeId`, `GateMode`, `GateBinding` (empty `addresses`: peer-keyed), `GateGrant`, `UnboundRule`, `UnboundAction`, `GateHolds`, `HoldRule`, `GateConfig`, `GateLimits`, `GateTimeouts`, `GateDecision`, `GateReason` (`OutOfScope` for scoped decisions), scoped decisions `ScopeSelection` (`one`, `any_of`), `EmptySelection`, `ScopedDecision` (`decision`, `scope`, `rule`, `generation`), `GateCounters` (`events_emitted`, `events_dropped`), decision events `GateEventsConfig` (`capacity`, `rate`, `burst`), `GateEvent` (`at`, `peer`, `protocol`, `src`, `dst`, `allow`, `enforced`, `reason`, `rule`), `GateEvents` (`try_recv`, `recv`, `recv_timeout`, `drain`), `LiveFlow`, `TcpFlowId`, `TcpCloseEvidence`, `GateFilterStats`, `GatePolicyError` (`DuplicatePeerBinding`) |
+| main | `AclEngine` (`install` / `uninstall` / `fail`, `policy_state`, `with_not_installed`, `rules`, `evaluate`, `store_namespace` / `remove_namespace`, `store_grant` / `remove_grant`, `open_pinhole`, `expire_pinholes`, `clear_all`, `generation`, `pinhole_stats`), `AclFilter` (`new`, `with_config`, `with_scope`, `replace_scopes`, `scope_generation`, `stats`), `FlowTracker` | typed rules `Label`, `LabelSet`, `RuleId`, `Rule`, `ProtocolMatch`, `PortSet`, `IcmpTypes`, `RuleSet`; flows `Flow`, `Transport`, `Decision`, `Matched`; states `PolicyState`, `NotInstalled`; `Protocol`, `IpNet`; identity `PeerIdentity` (`local_identity`), `PeerLabelMap` (`set_local_identity`); namespaces `NamespaceId`, `NamespaceKind`, `NamespacePolicy`, `NamespaceMember`, `OutboundRule`, `Grant`, `GrantEnd`; pinholes `PinholeSpec`, `PinholeGuard`, `PinholeId`, `Direction`, `PinholeError`, `PinholeStats`; scopes `AclFilterScope`, `AclFilterScopes`, `AclFilterScopeError`, `OtherProtocolRule`, `OtherProtocol`; stats `AclFilterStats`, `FlowKey`, `FlowStats`; `reasons`; flow gate (`gate` module, IPv4 and IPv6) `FlowGate` (`new`, `with_clock`, `replace`, `generation`, `evaluate_inbound` / `evaluate_outbound`, `evaluate_inbound_in` / `evaluate_outbound_in`, `evaluate_inbound_in_with_tcp_flow`, `close_inbound_tcp`, `retire_inbound_tcp` / `retire_reset_inbound_tcp`, `evaluate_outbound_in_with_tcp_flow`, `close_outbound_tcp`, `retire_outbound_tcp`, `find_flow` / `find_flow_in` (either family), `counters`, `enable_events` / `disable_events`), `GateFilter` (`new`, `with_acl`, `with_acl_outbound`, `with_divert`, `gate`, `stats`), `GateDivert`, `DivertedPacket`, `GatePolicy`, `GateScope`, `ScopeId`, `GateMode`, `GateBinding` (empty `addresses`: peer-keyed), `GateGrant`, `UnboundRule`, `UnboundAction`, `GateHolds`, `HoldRule`, `GateConfig`, `GateLimits`, `GateTimeouts`, `GateDecision`, `GateReason` (`OutOfScope` for scoped decisions), scoped decisions `ScopeSelection` (`one`, `any_of`), `EmptySelection`, `ScopedDecision` (`decision`, `scope`, `rule`, `generation`), `GateCounters` (`events_emitted`, `events_dropped`), decision events `GateEventsConfig` (`capacity`, `rate`, `burst`), `GateEvent` (`at`, `peer`, `protocol`, `src`, `dst`, `allow`, `enforced`, `reason`, `rule`), `GateEvents` (`try_recv`, `recv`, `recv_timeout`, `drain`), `LiveFlow`, `TcpFlowId`, `TcpCloseEvidence`, `GateFilterStats`, `GatePolicyError` (`DuplicatePeerBinding`) |
 
 ## Behavior
 
@@ -367,6 +367,39 @@ same retirement boundary. A successful call releases only the matched flow.
 A subsequent SYN is evaluated against current policy and receives a fresh
 flow ID if admitted. Resets left in the gate retain the configured closed
 tail.
+
+#### Exact outbound TCP retirement
+
+`evaluate_outbound_in_with_tcp_flow` returns a `TcpFlowId` only for an
+enforced allow of an unfragmented initial SYN the local side sends (SYN
+without ACK, FIN or RST). The flow ID is published in the same shard critical
+section that creates the flow, or that matches a live flow of the same
+lifetime. A retransmitted SYN reports the same ID, and a SYN that matches a
+live flow opened without an ID adopts that flow. Holds, denials (capacity
+included), observe-only results and every other packet report `None`.
+
+One lifetime exists per five-tuple. The calls take the tuple in the SYN's
+orientation (local source, remote destination). While the flow is closing, a
+new SYN on the tuple is denied `ReverseNewFlow` until the flow is retired or
+expires; after that a SYN is authorized again and gets a new ID.
+
+`close_outbound_tcp` records `TcpCloseEvidence` by role. The local side is
+the initiator, so `InitiatorFin` is the local FIN and `ResponderFin` is the
+remote FIN. Once a flow has an ID, packet FIN and RST flags no longer change
+its close progress.
+
+`retire_outbound_tcp` releases the flow at once, whatever its close progress,
+for a clean teardown or an abandoned flow. The owner calls it only after it
+has drained or permanently fenced every output of that lifetime. The call
+matches expiry, scope, peer, tuple, initiator and ID in one critical section,
+and releases the per-peer and global counts exactly once. On a mismatch it
+returns `false` and leaves every flow, deadline and count untouched.
+
+The ID survives a publication that keeps the flow. A publication that
+removes the grant or the scope drops the flow and releases its count. After
+an Enforce-to-Observe downgrade the flow keeps its ID, and its owner can
+still close and retire it. Exact UDP retirement is not offered: a UDP flow has
+no initial packet or close marker to anchor an ID.
 
 #### Scoped decisions
 

@@ -1077,3 +1077,13 @@ and policed comparisons met their targets.
 Move the netstack dependency to fork tag `v0.14.0-nsplane.16` for bounded
 TCP pacing, fair transmit resumption and fresh RTT evidence. The controlled
 clock regression covers loss recovery with fixed-buffer pacing enabled.
+
+## 2026-12-09 08:01 [progress]
+
+The flow gate issues exact identities for outbound TCP flows and lets the owner record close
+progress and retire them. The identity is issued on an enforced initial SYN in the same
+critical section that creates or matches the flow. Retirement releases the flow and its
+counts at once after the owner fences its output. An identified flow survives an
+Enforce-to-Observe downgrade, and its owner can still clean it up. UDP is deferred. The ns
+review answers found that main already passes consumer FIN and RST through the same gate
+entry.

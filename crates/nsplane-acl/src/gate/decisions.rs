@@ -103,10 +103,11 @@ impl<A: GateAddr> PacketInput<'_, A> {
         scope: &CompiledScope,
         meta: &PacketMeta<A>,
     ) -> Option<&RefCell<Option<TcpFlowId>>> {
+        // An outbound SYN carrying FIN or RST opens no owned lifetime.
         if scope.enforce
-            && self.direction == PacketDirection::Inbound
             && meta.tcp_initial_syn()
             && !meta.more_fragments
+            && (self.direction == PacketDirection::Inbound || !meta.tcp_terminal())
         {
             self.scoping?.tcp_flow
         } else {

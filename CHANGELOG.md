@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Pacing of tuned sockets defers to the scoreboard during recovery. Window auto-tuning
   ships only together with it.
 
+- nsplane-acl: exact outbound TCP flows. `FlowGate::evaluate_outbound_in_with_tcp_flow`
+  returns the `TcpFlowId` of an enforced, locally sent initial SYN.
+  `close_outbound_tcp` records close evidence by initiator/responder role, and
+  `retire_outbound_tcp` releases that exact flow and its per-peer and global
+  counts at once after the owner fences its output.
 - nsplane-acl: `FlowGate::retire_reset_inbound_tcp` releases an exact inbound
   TCP authorization with recorded reset evidence after the caller fences old
   output and retires its connection.

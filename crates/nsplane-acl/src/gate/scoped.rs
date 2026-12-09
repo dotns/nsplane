@@ -220,6 +220,37 @@ impl FlowGate {
         self.evaluate_in(PacketDirection::Outbound, peer, packet, selection, None)
     }
 
+    /// Evaluate as in [`Self::evaluate_outbound_in`], also capturing the
+    /// exact authorization of an enforced, unfragmented initial TCP SYN the
+    /// local side sends (SYN without ACK, FIN or RST). An allowed
+    /// retransmission of that SYN reports the same identity, including for a
+    /// live flow opened by an earlier call without one, which this call
+    /// adopts. Every other packet and every other decision report `None`.
+    ///
+    /// The identity names one lifetime per five-tuple: while it is closing, a
+    /// new SYN on the tuple is denied [`GateReason::ReverseNewFlow`] until
+    /// [`Self::retire_outbound_tcp`] or expiry releases it. From then on the
+    /// flow's FIN and RST progress comes only from
+    /// [`Self::close_outbound_tcp`]; FIN and RST flags of packets on the tuple
+    /// leave it unchanged.
+    #[must_use]
+    pub fn evaluate_outbound_in_with_tcp_flow(
+        &self,
+        peer: PeerId,
+        packet: &[u8],
+        selection: &ScopeSelection,
+    ) -> (ScopedDecision, Option<TcpFlowId>) {
+        let tcp_flow = RefCell::new(None);
+        let decision = self.evaluate_in(
+            PacketDirection::Outbound,
+            peer,
+            packet,
+            selection,
+            Some(&tcp_flow),
+        );
+        (decision, tcp_flow.into_inner())
+    }
+
     /// Find and refresh the live TCP or UDP flow for the exact `scope` and
     /// `peer`. The tuple is oriented as an inbound packet (remote source,
     /// local destination), regardless of which side initiated the flow.
