@@ -260,8 +260,8 @@ smoltcp's tests: 748 library tests with the default features, 784 with both cong
 controllers, 494 with the features nsplane uses.
 
 Tag `v0.14.0-nsplane.15` (tag object `96103a36b01af7daca7d77da5b6fa78ddac2a66e`, commit
-`25f8cbaf40f2517d1a4e068a29db4cb8581e7d59`, same branch, 2026-12-03) is the one
-`nsplane-netstack` uses. On `.14` it adds the reviewed follow-ups to selective recovery
+`25f8cbaf40f2517d1a4e068a29db4cb8581e7d59`, same branch, 2026-12-03) was used by
+`nsplane-netstack` before revision 16. On `.14` it adds the reviewed follow-ups to selective recovery
 (`365c18a`, `cd9f4a6`, `25f8cba`): a recovery whose retransmissions duplicate reports all
 name is undone, and an undo lengthens a wait for reordered segments before the next
 recovery starts (as the fast retransmit of `.11` does); an unresolved loss probe counts
@@ -279,3 +279,9 @@ git command line (`CARGO_NET_GIT_FETCH_WITH_CLI=true` or `[net] git-fetch-with-c
 where only SSH access is set up, a git `url.<ssh-base>.insteadOf` rule for the HTTPS base.
 Consumers that build `nsplane-netstack` allow the same git source in their own `cargo deny`
 policy.
+
+Tag `v0.14.0-nsplane.16` adds high-rate TCP pacing in bounded 1 ms slots.
+The interface resumes a socket scan after device transmit exhaustion so ready
+sockets keep receiving service. Precise ACK RTT samples expire after a
+retransmission timeout and can be invalidated by validated probe evidence.
+Until fresh ACK feedback arrives, sends use individual pacing deadlines.

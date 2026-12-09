@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receive credit. Startup pacing follows the congestion window and uses multiple
   RTT samples to qualify sustained queueing.
 - nsplane-netstack: TCP selective acknowledgment recovery (RFC 2018, RFC 6675) towards
-  peers that offer SACK (smoltcp fork tag `v0.14.0-nsplane.15`). The receiver reports
+  peers that offer SACK (smoltcp fork tag `v0.14.0-nsplane.16`). The receiver reports
   out-of-order ranges, and the sender repairs several holes per round trip from a bounded
   scoreboard with pipe accounting, spreading its sends over the recovery with
   proportional rate reduction (RFC 9937). A recovery that duplicate reports show to be
@@ -48,11 +48,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - nsplane-netstack: the smoltcp fork is fetched from a private git repository at tag
-  `v0.14.0-nsplane.15`. Building the crate needs read access to it; `deny.toml` allows
+  `v0.14.0-nsplane.16`. Building the crate needs read access to it; `deny.toml` allows
   that source in place of the previous public fork.
 
 ### Fixed
 
+- nsplane-netstack: high-rate TCP sends share a 1 ms pacing interval, and socket
+  scans resume where they stopped when device capacity runs out. ACK-clock pacing
+  requires a fresh RTT estimate, so an idle restart or a conflicting recovery
+  sample restores individual send deadlines until fresh ACK feedback arrives.
 - nsplane-acl: a closed inbound TCP flow admitted through the scoped gate keeps an opaque
   flow identity. `FlowGate::retire_inbound_tcp` removes exactly that flow after both FINs
   and a positive local retirement, so a new connection reusing the 4-tuple is evaluated

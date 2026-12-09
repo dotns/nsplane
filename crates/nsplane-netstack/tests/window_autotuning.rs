@@ -10,8 +10,8 @@ use std::collections::VecDeque;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nsplane::{PacketBuf, PacketSink, PacketSource, PeerId};
@@ -37,20 +37,34 @@ const CHUNK: [u8; 16 * 1024] = [0x5a; 16 * 1024];
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn stack(ip: Ipv4Addr, tuning: Option<TcpAutoTune>, tx: usize) -> (NetStack, NetStackHandle) {
+    NetStack::new(stack_config(ip, tuning, tx))
+}
+
+fn stack_config(ip: Ipv4Addr, tuning: Option<TcpAutoTune>, tx: usize) -> NetStackConfig {
     let mut config = NetStackConfig::new(vec![(ip.into(), 32)], 1420);
     config.tcp_rx_buffer = Some(START);
     config.tcp_tx_buffer = Some(tx);
     config.tcp_auto_tune = tuning;
     config.ingress_capacity = 64;
     config.egress_capacity = 64;
-    NetStack::new(config)
+    config
 }
 
 fn tuned(budget: usize) -> io::Result<TcpAutoTune> {
     TcpAutoTune::new(TcpMemoryBudget::new(budget, 0)?)
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug)]
+struct DataSegment {
+    seq: u32,
+    end: u32,
+    at: Instant,
+}
+
+// Drop the ninth and eleventh payload-bearing emissions, after startup has sampled RTT.
+const PACED_LOSSES: [usize; 2] = [8, 10];
+
+#[derive(Clone, Debug, Default)]
 enum Loss {
     #[default]
     None,
@@ -60,6 +74,7 @@ enum Loss {
         from: Instant,
     },
     TailDrop,
+    DataSegments(Arc<Mutex<Vec<DataSegment>>>),
 }
 
 #[derive(Clone)]
@@ -127,6 +142,27 @@ impl Link {
                 *seed ^= *seed >> 7;
                 *seed ^= *seed << 17;
                 if *seed % 1000 < *per_mille {
+                    self.carrier.drops.fetch_add(1, Ordering::Relaxed);
+                    return None;
+                }
+            }
+            Loss::DataSegments(trace)
+                if let Ok(ip) = IpPacket::parse(packet.as_packet())
+                    && ip.protocol() == protocol::TCP
+                    && let Ok((tcp, data)) = TcpHeader::parse(ip.payload())
+                    && !data.is_empty()
+                    && let Ok(len) = u32::try_from(data.len()) =>
+            {
+                let mut trace = trace
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let drop = PACED_LOSSES.contains(&trace.len());
+                trace.push(DataSegment {
+                    seq: tcp.seq(),
+                    end: tcp.seq().wrapping_add(len),
+                    at: now,
+                });
+                if drop {
                     self.carrier.drops.fetch_add(1, Ordering::Relaxed);
                     return None;
                 }
@@ -293,7 +329,7 @@ async fn goodput(
         client,
         server,
         mut tasks,
-    } = pair([config.clone(), config], loss, &carrier);
+    } = pair([config.clone(), config], loss.clone(), &carrier);
     let peer = SocketAddr::new(SERVER.into(), PORT);
     let sender = timeout(Duration::from_secs(10), client.connect_tcp(peer)).await??;
     tasks.spawn(write_bulk(sender));
@@ -873,5 +909,87 @@ async fn grown_receiver_reclaims_during_moderate_transfer() -> TestResult {
     assert!((2 * START..=3 * START).contains(&usize::try_from(stats.tcp_buffer_bytes)?));
     assert_eq!(stats.tcp_rx_capacity_peak, after_transition);
     assert!(tasks.try_join_next().is_none());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn fixed_buffer_paced_loss_recovery() -> TestResult {
+    const LIMIT: Duration = Duration::from_secs(3);
+    const RTT: Duration = Duration::from_millis(2 * DELAY_MS);
+    let paced_stack = |ip| {
+        let mut config = stack_config(ip, None, START);
+        config.tcp_send_pacing = true;
+        NetStack::new(config)
+    };
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let carrier = Carrier::default();
+    let pair = link_stacks(
+        paced_stack(CLIENT),
+        paced_stack(SERVER),
+        Loss::DataSegments(Arc::clone(&trace)),
+        &carrier,
+    );
+    let payload: Vec<_> = (0_u32..32_768).flat_map(u32::to_le_bytes).collect();
+    let start = Instant::now();
+    timeout(LIMIT, async {
+        let mut sender = pair
+            .client
+            .connect_tcp(SocketAddr::new(SERVER.into(), PORT))
+            .await?;
+        let send = async {
+            sender.write_all(&payload).await?;
+            sender.shutdown().await?;
+            Ok::<(), Box<dyn std::error::Error>>(())
+        };
+        let receive = async {
+            let mut receiver = next_connection(&mut pair.server.incoming_tcp()).await?;
+            let mut received = Vec::new();
+            receiver.read_to_end(&mut received).await?;
+            assert_eq!(received, payload);
+            Ok::<(), Box<dyn std::error::Error>>(())
+        };
+        tokio::try_join!(send, receive)
+    })
+    .await
+    .map_err(|_| "paced transfer exceeded its simulated deadline")??;
+    let trace = trace.lock().map_err(|_| "packet trace lock poisoned")?;
+
+    let [first, second, ..] = trace.as_slice() else {
+        return Err("missing data segments".into());
+    };
+    // Both segments fit the initial window. The second leaves before any ACK of the first
+    // can arrive, so the spacing is between sends with available congestion credit.
+    assert_eq!(second.seq, first.end);
+    let spacing = second.at - first.at;
+    assert!(
+        (Duration::from_millis(2)..RTT).contains(&spacing),
+        "first two new data segments were not paced: {spacing:?} apart"
+    );
+    assert_eq!(carrier.drops.load(Ordering::Relaxed), PACED_LOSSES.len());
+
+    // The sender must repair both gaps while it still has new bytes to send.
+    let stream_end = first.seq.wrapping_add(u32::try_from(payload.len())?);
+    let tail = trace
+        .iter()
+        .find(|segment| segment.end == stream_end)
+        .ok_or("missing the end of the data stream")?;
+    let mut recovery_times = [Duration::ZERO; PACED_LOSSES.len()];
+    for (index, ordinal) in PACED_LOSSES.into_iter().enumerate() {
+        let dropped = trace.get(ordinal).ok_or("missing scheduled loss")?;
+        let repair = trace[ordinal + 1..]
+            .iter()
+            .find(|segment| segment.seq == dropped.seq)
+            .ok_or("dropped TCP data was not retransmitted")?;
+        let delay = repair.at - dropped.at;
+        assert!(
+            delay < 2 * RTT && repair.at < tail.at,
+            "segment {ordinal} was retransmitted after {delay:?}; expected recovery within two RTTs during the transfer"
+        );
+        recovery_times[index] = delay;
+    }
+    println!(
+        "paced transfer completed in {:?} simulated time; first send gap {spacing:?}; repairs {recovery_times:?}",
+        start.elapsed()
+    );
     Ok(())
 }

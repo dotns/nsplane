@@ -1056,3 +1056,24 @@ without pacing, since pacing them showed no consistent gain. PMA task
 ## 2026-12-08 05:00 UTC [progress]
 
 Expose TCP send pacing for fixed socket buffers and retain automatic pacing for tuned buffers.
+
+## 2026-12-08 13:18 [progress]
+
+The paced TCP sender investigation measured the effect of millisecond RTT
+rounding and short driver waits. The local dependency patch uses
+microsecond ACK RTT and a bounded send quantum. The in-memory throughput
+and CPU floors and the 40 ms policer comparison passed. The workspace
+dependency tag remains at its released revision.
+
+## 2026-12-08 13:46 [progress]
+
+The local paced send patch resumes socket scans after transmit exhaustion
+and requires fresh ACK RTT evidence before enabling the fast pacing paths.
+The fairness, idle restart, and late-probe tests passed, and the high-rate
+and policed comparisons met their targets.
+
+## 2026-12-09 [dependency]
+
+Move the netstack dependency to fork tag `v0.14.0-nsplane.16` for bounded
+TCP pacing, fair transmit resumption and fresh RTT evidence. The controlled
+clock regression covers loss recovery with fixed-buffer pacing enabled.
