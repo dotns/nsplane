@@ -5,6 +5,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-18
+
+Netstack TCP gains opt-in window auto-tuning with SACK recovery and pacing, the ACL gate
+tracks exact TCP flows through close and retirement, explicit paths report transmission
+receipts and can approve handshake replies, and the crypto dependencies move to
+`curve25519-dalek` 5 (breaking for code that generates keys with `rand_core` 0.6).
+
 ### Added
 
 - nsplane-netstack: opt-in TCP receive window and send buffer auto-tuning with a shared

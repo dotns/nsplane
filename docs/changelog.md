@@ -1109,3 +1109,9 @@ gone. Breaking for consumers that generated keys with `random_from_rng(OsRng)`.
   `getrandom` feature.
 - `aead` 0.6 arrays (`hybrid-array`) convert from slices only with `try_from`; the old
   `GenericArray::from_slice` panicked on a wrong length instead.
+
+## 2026-12-18 [release]
+
+Released 0.25.0 after eight release candidates: netstack window auto-tuning with SACK
+recovery and pacing, exact TCP flow close and retirement in the ACL gate, explicit path
+receipts and handshake reply approval, and the move to `curve25519-dalek` 5.
