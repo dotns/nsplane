@@ -15,7 +15,6 @@ use nsplane_core::{
     AllowedIp, ConfigChange, Core, CoreConfig, Event, Input, LocalIdentityId, Path, PeerConfig,
     PeerId, TransportId, reasons,
 };
-use rand_core::OsRng;
 
 /// Handshakes per second and source the local core tolerates in the load tests.
 const LIMIT: u64 = 2;
@@ -91,7 +90,7 @@ impl Fixture {
             crypto_jobs: deferred,
             ..CoreConfig::default()
         });
-        let own = StaticSecret::random_from_rng(OsRng);
+        let own = StaticSecret::random();
         let identity = match restrict {
             Restrict::No => net.cores[0].add_local_identity(own.clone()),
             Restrict::Yes => {
@@ -464,7 +463,7 @@ fn restricted_peer_roams_inside_its_set(deferred: bool) {
 #[test]
 fn initiation_for_an_unknown_identity_is_dropped() {
     let mut f = Fixture::new(false, Restrict::No, LIMIT);
-    let stranger = PublicKey::from(&StaticSecret::random_from_rng(OsRng));
+    let stranger = PublicKey::from(&StaticSecret::random());
     let mut config = PeerConfig::new(stranger);
     config.allowed_ips = vec![allowed(Ipv4Addr::new(10, 200, 0, 1))];
     config.path = Some(f.net.paths[0]);
@@ -736,7 +735,7 @@ fn in_local_identity_changes_and_removes_the_right_peer() {
     );
 
     // Changes other than peer-keyed ones are ignored, as are unknown peers.
-    let stranger = PublicKey::from(&StaticSecret::random_from_rng(OsRng));
+    let stranger = PublicKey::from(&StaticSecret::random());
     f.net.configure(
         0,
         in_identity(ConfigChange::AddOrUpdatePeer(PeerConfig::new(stranger))),
@@ -745,9 +744,7 @@ fn in_local_identity_changes_and_removes_the_right_peer() {
         .configure(0, in_identity(ConfigChange::RemoveAllPeers));
     f.net.configure(
         0,
-        in_identity(ConfigChange::SetPrivateKey(StaticSecret::random_from_rng(
-            OsRng,
-        ))),
+        in_identity(ConfigChange::SetPrivateKey(StaticSecret::random())),
     );
     f.net.configure(
         0,
@@ -780,7 +777,7 @@ fn identity_keys_are_unique_and_remove_all_peers_keeps_identities() {
     );
 
     let restricted = core
-        .add_local_identity_on(StaticSecret::random_from_rng(OsRng), [INSIDE, FOREIGN])
+        .add_local_identity_on(StaticSecret::random(), [INSIDE, FOREIGN])
         .unwrap();
     assert!(restricted > f.identity);
     let info = core.local_identities().last().unwrap();

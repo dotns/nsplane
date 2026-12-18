@@ -24,15 +24,16 @@ tracing = "0.1.40"
 aws-lc-rs = "1.18.1"
 subtle = "2.6.1"
 zerocopy = { version = "0.8.59", features = ["derive"] }
-x25519-dalek = { version = "2.0.1", features = [
+x25519-dalek = { version = "3.0.0", features = [
+    "getrandom",
     "reusable_secrets",
     "static_secrets",
 ] }
-rand_core = { version = "0.6.4", features = ["getrandom"] }
-chacha20poly1305 = "0.10.0-pre.1"
-aead = "0.5.0-pre.2"
-blake2 = "0.10"
-hmac = "0.12"
+getrandom = "0.4.3"
+chacha20poly1305 = "0.11.0"
+aead = "0.6.1"
+blake2 = "0.11.0"
+hmac = "0.13.0"
 zeroize = { version = "1.8.2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]

@@ -108,9 +108,8 @@ nsplane-tun = { path = "../nsplane/crates/nsplane-tun" }
 ```
 
 要求：Rust 1.95 及以上（仓库固定 1.99.0）；`aws-lc-sys` 需要 C 编译器，x86_64 Windows 目标还需要
-NASM。密钥类型是 `x25519_dalek` 的类型，由 `nsplane::x25519` 重新导出；生成密钥需添加
-`rand_core = { version = "0.6", features = ["getrandom"] }`，再调用
-`StaticSecret::random_from_rng(rand_core::OsRng)`。
+NASM。密钥类型是 `x25519_dalek` 的类型，由 `nsplane::x25519` 重新导出；生成密钥调用
+`StaticSecret::random()`（使用系统随机源）。
 
 ## 4. 核心概念
 
@@ -178,8 +177,8 @@ fn node(key: StaticSecret, addr: AllowedIp) -> anyhow::Result<(Engine, NetStackH
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let key_a = StaticSecret::random_from_rng(rand_core::OsRng);
-    let key_b = StaticSecret::random_from_rng(rand_core::OsRng);
+    let key_a = StaticSecret::random();
+    let key_b = StaticSecret::random();
     let (pub_a, pub_b) = (PublicKey::from(&key_a), PublicKey::from(&key_b));
     let (a, stack_a, _) = node(key_a, AllowedIp { addr: "10.0.0.1".parse()?, cidr: 24 })?;
     let (b, stack_b, outer_b) = node(key_b, AllowedIp { addr: "10.0.0.2".parse()?, cidr: 24 })?;
@@ -228,7 +227,7 @@ async fn main() -> anyhow::Result<()> {
 ```
 
 依赖：`nsplane`、`nsplane-netstack`、`tokio`（`macros`、`rt-multi-thread`、`io-util`、`time`）、
-`futures-util`、`rand_core`（`getrandom`）、`anyhow`。
+`futures-util`、`anyhow`。
 
 ## 6. 基于 TUN 设备的客户端
 
@@ -611,8 +610,8 @@ fn node(key: StaticSecret, config: NetStackConfig) -> anyhow::Result<(Engine, Ne
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let key_c = StaticSecret::random_from_rng(rand_core::OsRng);
-    let key_s = StaticSecret::random_from_rng(rand_core::OsRng);
+    let key_c = StaticSecret::random();
+    let key_s = StaticSecret::random();
     let (pub_c, pub_s) = (PublicKey::from(&key_c), PublicKey::from(&key_s));
 
     // 客户端：位于 10.0.0.1 的普通协议栈。

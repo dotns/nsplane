@@ -8,6 +8,7 @@
 /// The transport-agnostic WireGuard protocol state machine.
 pub mod noise;
 
+pub(crate) mod os_random;
 pub(crate) mod sleepyinstant;
 
 /// Re-export of the x25519 types

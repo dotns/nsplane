@@ -19,7 +19,6 @@ use nsplane_core::{
     ConfigChange, Core, CoreConfig, Ecn, Event, Input, Output, PacketBuf, Path, PeerConfig, PeerId,
     TransportId, reasons,
 };
-use rand_core::OsRng;
 
 /// Handshakes per second the responder tolerates: high enough that it never sends cookies.
 const RATE_LIMIT: u64 = 1_000_000_000;
@@ -45,12 +44,12 @@ fn core(key: StaticSecret) -> Core {
 /// A responder with `n` keyed identities that knows `initiator` as a peer of the last one;
 /// returns the responder and the public key of that identity.
 fn responder(n: usize, initiator: PublicKey) -> (Core, PublicKey) {
-    let key = StaticSecret::random_from_rng(OsRng);
+    let key = StaticSecret::random();
     let mut own = PublicKey::from(&key);
     let mut core = core(key);
     let mut config = PeerConfig::new(initiator);
     for _ in 1..n {
-        let key = StaticSecret::random_from_rng(OsRng);
+        let key = StaticSecret::random();
         own = PublicKey::from(&key);
         config.local_identity = Some(core.add_local_identity(key).unwrap());
     }
@@ -114,7 +113,7 @@ fn bench_handshake(c: &mut Criterion) {
 
     for n in [1, 4, 16] {
         group.bench_function(BenchmarkId::new("initiation", n), |b| {
-            let key = StaticSecret::random_from_rng(OsRng);
+            let key = StaticSecret::random();
             let (mut rx, own) = responder(n, PublicKey::from(&key));
             let (mut tx, peer) = initiator(key, own);
             b.iter_batched(
@@ -129,9 +128,9 @@ fn bench_handshake(c: &mut Criterion) {
     }
 
     group.bench_function(BenchmarkId::new("no_match", 16), |b| {
-        let key = StaticSecret::random_from_rng(OsRng);
+        let key = StaticSecret::random();
         let (mut rx, _) = responder(16, PublicKey::from(&key));
-        let stranger = PublicKey::from(&StaticSecret::random_from_rng(OsRng));
+        let stranger = PublicKey::from(&StaticSecret::random());
         let (mut tx, peer) = initiator(key, stranger);
         let data = initiation(&mut tx, peer);
         b.iter_batched(

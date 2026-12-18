@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use rand_core::{OsRng, RngCore};
 use simple_dns::{PacketFlag, PacketView, header_buffer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
@@ -262,9 +261,7 @@ impl Forwarder {
 /// A transaction ID from the system's random number generator.
 fn transaction_id() -> Result<u16, AttemptError> {
     let mut id = [0; 2];
-    OsRng
-        .try_fill_bytes(&mut id)
-        .map_err(|_| AttemptError::Failed)?;
+    getrandom::fill(&mut id).map_err(|_| AttemptError::Failed)?;
     Ok(u16::from_be_bytes(id))
 }
 

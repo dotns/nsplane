@@ -7,7 +7,7 @@
 //! the relay tells handshakes for its own engine from handshakes it relays.
 
 use blake2::digest::consts::U16;
-use blake2::digest::{Digest as _, Mac as _};
+use blake2::digest::{Digest as _, KeyInit as _, Mac as _};
 use blake2::{Blake2s256, Blake2sMac};
 
 use super::wire::{self, Frame, WgKind};

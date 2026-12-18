@@ -1,6 +1,6 @@
 # nstun - Task List
 
-> Updated: 2026-12-09
+> Updated: 2026-12-17
 
 ## Usage
 
@@ -201,3 +201,4 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261208-1338-tcp-pacing-review Preserve paced send fairness and RTT freshness**](20261208-1338-tcp-pacing-review.md) `P1`
 
 - [x] [**20261209-0801-outbound-tcp-retirement Exact close and retirement of outbound TCP gate flows**](20261209-0801-outbound-tcp-retirement.md) `P2`
+- [x] [**20261217-1000-crypto-deps-curve25519-5 Move to curve25519-dalek 5 and the current RustCrypto line**](20261217-1000-crypto-deps-curve25519-5.md) `P2`

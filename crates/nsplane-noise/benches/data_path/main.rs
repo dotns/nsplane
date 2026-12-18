@@ -5,12 +5,11 @@
 use criterion::{BenchmarkId, Criterion, Throughput};
 use nsplane_noise::noise::{DATA_HEADER_SZ, Tunn, TunnResult};
 use nsplane_noise::x25519::{PublicKey, StaticSecret};
-use rand_core::OsRng;
 
 /// A pair of tunnels with an established session.
 fn connected_pair() -> (Tunn, Tunn) {
-    let a_key = StaticSecret::random_from_rng(OsRng);
-    let b_key = StaticSecret::random_from_rng(OsRng);
+    let a_key = StaticSecret::random();
+    let b_key = StaticSecret::random();
     let (a_pub, b_pub) = (PublicKey::from(&a_key), PublicKey::from(&b_key));
     let mut a = Tunn::new(a_key, b_pub, None, None, 1, None);
     let mut b = Tunn::new(b_key, a_pub, None, None, 2, None);

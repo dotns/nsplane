@@ -53,6 +53,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**, nsplane-noise (and `nsplane::x25519`): the re-exported key types are those
+  of `x25519-dalek` 3.0 on `curve25519-dalek` 5.1. `random_from_rng` takes a `rand_core`
+  0.10 generator by reference, and `rand_core` no longer has `OsRng`: generate keys with
+  `StaticSecret::random()`, which reads the system random source. Key bytes and the wire
+  format are unchanged.
+- The RustCrypto crates move to their current line: `chacha20poly1305` 0.11, `aead` 0.6,
+  `blake2` 0.11, `hmac` 0.13, `sha2` 0.11; the examples use `ed25519-dalek` 3.0. Random
+  numbers come from `getrandom` 0.4 in place of `rand_core` 0.6. With `curve25519-dalek`
+  4.1.3 gone, the waiver for RUSTSEC-2026-0620 is removed from `deny.toml`.
+- Locked dependencies updated to their latest compatible releases, among them `aws-lc-rs`
+  1.20.0, `rustls` 0.23.49, `tokio` 1.54.2 and `wintun-bindings` 0.7.41.
 - nsplane-netstack: the smoltcp fork is fetched from a private git repository at tag
   `v0.14.0-nsplane.16`. Building the crate needs read access to it; `deny.toml` allows
   that source in place of the previous public fork.

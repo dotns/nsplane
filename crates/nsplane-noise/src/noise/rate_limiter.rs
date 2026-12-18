@@ -15,11 +15,9 @@ use std::time::Duration;
 
 use crate::sleepyinstant::Instant;
 
-use aead::generic_array::GenericArray;
-use aead::{AeadInPlace, KeyInit};
+use aead::{AeadInOut, KeyInit};
 use chacha20poly1305::{Key, XChaCha20Poly1305};
 use parking_lot::Mutex;
-use rand_core::{OsRng, RngCore};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -257,7 +255,7 @@ impl RateLimiter {
         budget: Arc<HandshakeBudget>,
     ) -> Self {
         let mut secret_key = Zeroizing::new([0u8; 16]);
-        OsRng.fill_bytes(&mut secret_key[..]);
+        crate::os_random::fill(&mut secret_key[..]);
         Self {
             nonce_key: Self::rand_bytes(),
             secret_key,
@@ -271,7 +269,7 @@ impl RateLimiter {
 
     fn rand_bytes() -> [u8; 32] {
         let mut key = [0u8; 32];
-        OsRng.fill_bytes(&mut key);
+        crate::os_random::fill(&mut key);
         key
     }
 
@@ -373,11 +371,13 @@ impl RateLimiter {
 
         let cipher = XChaCha20Poly1305::new(&self.cookie_key);
 
-        let iv = GenericArray::from_slice(&msg.nonce);
-
         msg.encrypted_cookie[..16].copy_from_slice(&cookie);
         let tag = cipher
-            .encrypt_in_place_detached(iv, mac1, &mut msg.encrypted_cookie[..16])
+            .encrypt_inout_detached(
+                (&msg.nonce).into(),
+                mac1,
+                (&mut msg.encrypted_cookie[..16]).into(),
+            )
             .map_err(|_| WireGuardError::DestinationBufferTooSmall)?;
 
         msg.encrypted_cookie[16..].copy_from_slice(&tag);
@@ -465,11 +465,11 @@ mod tests {
     impl Initiator {
         fn new(responder: &PublicKey) -> Self {
             let tunn = Tunn::new(
-                StaticSecret::random_from_rng(OsRng),
+                StaticSecret::random(),
                 *responder,
                 None,
                 None,
-                OsRng.next_u32() >> 8,
+                crate::os_random::u32() >> 8,
                 None,
             );
             Self { tunn }
@@ -485,7 +485,7 @@ mod tests {
     }
 
     fn responder(limit: u64) -> (RateLimiter, PublicKey) {
-        let public = PublicKey::from(&StaticSecret::random_from_rng(OsRng));
+        let public = PublicKey::from(&StaticSecret::random());
         (RateLimiter::new(&public, limit), public)
     }
 
@@ -740,7 +740,7 @@ mod tests {
     fn shared_responders(limit: u64) -> [(RateLimiter, PublicKey); 2] {
         let budget = Arc::new(HandshakeBudget::new(limit));
         [(); 2].map(|()| {
-            let public = PublicKey::from(&StaticSecret::random_from_rng(OsRng));
+            let public = PublicKey::from(&StaticSecret::random());
             (
                 RateLimiter::with_budget(&public, Arc::clone(&budget)),
                 public,
@@ -834,9 +834,9 @@ mod tests {
 
     #[test]
     fn mac1_matches_a_handshake_response_for_the_initiator_key() {
-        let initiator_secret = StaticSecret::random_from_rng(OsRng);
+        let initiator_secret = StaticSecret::random();
         let initiator_public = PublicKey::from(&initiator_secret);
-        let responder_secret = StaticSecret::random_from_rng(OsRng);
+        let responder_secret = StaticSecret::random();
         let responder_public = PublicKey::from(&responder_secret);
         let mut initiator = Tunn::new(initiator_secret, responder_public, None, None, 1, None);
         let mut responder = Tunn::new(responder_secret, initiator_public, None, None, 2, None);
@@ -972,13 +972,10 @@ mod tests {
             let key = b2s_hash(LABEL_COOKIE, responder_public().as_bytes());
             let mut cookie = [0u8; 16];
             cookie.copy_from_slice(&reply[32..48]);
+            let nonce: [u8; 24] = reply[8..32].try_into().expect("24 bytes");
+            let tag: [u8; 16] = reply[48..64].try_into().expect("16 bytes");
             XChaCha20Poly1305::new(&key.into())
-                .decrypt_in_place_detached(
-                    GenericArray::from_slice(&reply[8..32]),
-                    &MAC1,
-                    &mut cookie,
-                    GenericArray::from_slice(&reply[48..64]),
-                )
+                .decrypt_inout_detached(&nonce.into(), &MAC1, (&mut cookie[..]).into(), &tag.into())
                 .expect("the cookie reply decrypts");
             assert_eq!(b2s_keyed_mac_16_2(&cookie, &body(), &MAC1), MAC2);
         }

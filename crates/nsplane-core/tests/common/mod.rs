@@ -31,7 +31,6 @@ use nsplane_core::{
     PeerConfig, PeerId, TrackedOutcome, TransportId,
 };
 use nsplane_packet::checksum;
-use rand_core::OsRng;
 
 /// Capacity of the packet buffers built by the harness: room for any test packet and its
 /// WireGuard overhead, so sealing in place never reallocates.
@@ -226,9 +225,7 @@ impl Net {
 
     /// `n` cores built from `config(i)`, with private keys but without peers.
     pub fn unpeered(n: usize, mut config: impl FnMut(usize) -> CoreConfig) -> Self {
-        let keys: Vec<StaticSecret> = (0..n)
-            .map(|_| StaticSecret::random_from_rng(OsRng))
-            .collect();
+        let keys: Vec<StaticSecret> = (0..n).map(|_| StaticSecret::random()).collect();
         let cores = keys
             .iter()
             .enumerate()
