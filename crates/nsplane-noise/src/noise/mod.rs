@@ -1000,17 +1000,16 @@ mod tests {
     };
 
     use super::*;
-    use rand_core::{OsRng, RngCore};
     use std::time::Instant;
 
     fn create_two_tuns() -> (Tunn, Tunn) {
-        let my_secret_key = x25519_dalek::StaticSecret::random_from_rng(OsRng);
+        let my_secret_key = x25519_dalek::StaticSecret::random();
         let my_public_key = x25519_dalek::PublicKey::from(&my_secret_key);
-        let my_idx = OsRng.next_u32();
+        let my_idx = crate::os_random::u32();
 
-        let their_secret_key = x25519_dalek::StaticSecret::random_from_rng(OsRng);
+        let their_secret_key = x25519_dalek::StaticSecret::random();
         let their_public_key = x25519_dalek::PublicKey::from(&their_secret_key);
-        let their_idx = OsRng.next_u32();
+        let their_idx = crate::os_random::u32();
 
         let my_tun = Tunn::new(my_secret_key, their_public_key, None, None, my_idx, None);
 
@@ -1121,10 +1120,10 @@ mod tests {
 
     #[test]
     fn set_static_private_derives_the_public_key() {
-        let their_secret_key = x25519_dalek::StaticSecret::random_from_rng(OsRng);
+        let their_secret_key = x25519_dalek::StaticSecret::random();
         let their_public_key = x25519_dalek::PublicKey::from(&their_secret_key);
-        let old_secret_key = x25519_dalek::StaticSecret::random_from_rng(OsRng);
-        let new_secret_key = x25519_dalek::StaticSecret::random_from_rng(OsRng);
+        let old_secret_key = x25519_dalek::StaticSecret::random();
+        let new_secret_key = x25519_dalek::StaticSecret::random();
         let new_public_key = x25519_dalek::PublicKey::from(&new_secret_key);
         let mut my_tun = Tunn::new(old_secret_key, their_public_key, None, None, 1, None);
         let mut their_tun = Tunn::new(their_secret_key, new_public_key, None, None, 2, None);
@@ -1414,7 +1413,7 @@ mod tests {
 
     #[test]
     fn peer_with_a_low_order_static_key_gets_no_handshake() {
-        let secret_key = x25519_dalek::StaticSecret::random_from_rng(OsRng);
+        let secret_key = x25519_dalek::StaticSecret::random();
         let peer_public_key = x25519_dalek::PublicKey::from([0u8; 32]);
         let mut tun = Tunn::new(secret_key, peer_public_key, None, None, 1, None);
         let mut dst = vec![0u8; 2048];
@@ -2069,7 +2068,7 @@ mod tests {
         let open = my_tun.open_ticket(&theirs[..len]).unwrap();
         let plain_len = open.open(&mut theirs[..len]).unwrap();
         // Keys cleared, e.g. on a new private key: the opened message is dropped.
-        let private = x25519::StaticSecret::random_from_rng(OsRng);
+        let private = x25519::StaticSecret::random();
         let public = x25519::PublicKey::from(&private);
         my_tun.set_static_private(private, public, None);
         assert!(matches!(

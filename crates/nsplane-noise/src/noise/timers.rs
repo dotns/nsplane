@@ -7,8 +7,6 @@ use crate::noise::{Tunn, TunnResult};
 use std::mem;
 use std::ops::{Index, IndexMut};
 
-use rand_core::{OsRng, RngCore};
-
 use std::time::{Duration, Instant};
 
 // Some constants, represent time in seconds
@@ -65,7 +63,7 @@ pub enum ExpiryCause {
 /// A random delay of 0 to 333 ms added to every handshake retry, so peers that lost their
 /// handshakes at the same time do not retry in lockstep.
 pub(super) fn handshake_jitter() -> Duration {
-    Duration::from_millis(u64::from(OsRng.next_u32() % 334))
+    Duration::from_millis(u64::from(crate::os_random::u32() % 334))
 }
 
 #[derive(Debug)]

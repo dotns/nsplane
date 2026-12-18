@@ -9,6 +9,7 @@
 
 pub mod echo;
 pub mod node;
+pub mod os_random;
 pub mod out;
 pub mod relay;
 pub mod status;

@@ -112,8 +112,7 @@ nsplane-tun = { path = "../nsplane/crates/nsplane-tun" }
 
 Requirements: Rust 1.95 or newer (the repository pins 1.99.0), a C compiler for `aws-lc-sys`,
 and NASM for x86_64 Windows targets. Keys are `x25519_dalek` types re-exported as
-`nsplane::x25519`; to generate one, add `rand_core = { version = "0.6", features =
-["getrandom"] }` and call `StaticSecret::random_from_rng(rand_core::OsRng)`.
+`nsplane::x25519`; `StaticSecret::random()` generates one from the system random source.
 
 ## 4. Concepts
 
@@ -189,8 +188,8 @@ fn node(key: StaticSecret, addr: AllowedIp) -> anyhow::Result<(Engine, NetStackH
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let key_a = StaticSecret::random_from_rng(rand_core::OsRng);
-    let key_b = StaticSecret::random_from_rng(rand_core::OsRng);
+    let key_a = StaticSecret::random();
+    let key_b = StaticSecret::random();
     let (pub_a, pub_b) = (PublicKey::from(&key_a), PublicKey::from(&key_b));
     let (a, stack_a, _) = node(key_a, AllowedIp { addr: "10.0.0.1".parse()?, cidr: 24 })?;
     let (b, stack_b, outer_b) = node(key_b, AllowedIp { addr: "10.0.0.2".parse()?, cidr: 24 })?;
@@ -239,7 +238,7 @@ async fn main() -> anyhow::Result<()> {
 ```
 
 Dependencies: `nsplane`, `nsplane-netstack`, `tokio` (`macros`, `rt-multi-thread`, `io-util`,
-`time`), `futures-util`, `rand_core` (`getrandom`), `anyhow`.
+`time`), `futures-util`, `anyhow`.
 
 ## 6. A client on a TUN device
 
@@ -645,8 +644,8 @@ fn node(key: StaticSecret, config: NetStackConfig) -> anyhow::Result<(Engine, Ne
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let key_c = StaticSecret::random_from_rng(rand_core::OsRng);
-    let key_s = StaticSecret::random_from_rng(rand_core::OsRng);
+    let key_c = StaticSecret::random();
+    let key_s = StaticSecret::random();
     let (pub_c, pub_s) = (PublicKey::from(&key_c), PublicKey::from(&key_s));
 
     // Client: a plain stack on 10.0.0.1.

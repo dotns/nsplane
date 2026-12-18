@@ -17,7 +17,7 @@ workspace = true
 [dependencies]
 nsplane-noise = { version = "0.25.0-rc.7", path = "../nsplane-noise" }
 nsplane-packet = { version = "0.25.0-rc.7", path = "../nsplane-packet" }
-rand_core = { version = "0.6.4", features = ["getrandom"] }
+getrandom = "0.4.3"
 tracing = "0.1.40"
 
 [dev-dependencies]

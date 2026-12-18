@@ -1095,3 +1095,17 @@ showed that adopting an untracked flow let one identity reach several callers. A
 now reports none, whatever its sequence number, and untracked flows are never adopted.
 Retirement does not drop remembered first fragments, so later fragments pass until their
 own deadline. The race test now proves overlap with counters.
+
+## 2026-12-17 [progress]
+
+`20261217-1000-crypto-deps-curve25519-5`: `x25519-dalek` and `ed25519-dalek` 3.0 on
+`curve25519-dalek` 5.1, the RustCrypto crates on their `digest` 0.11 line, `getrandom` 0.4
+in place of `rand_core` 0.6, locked dependencies updated. The RUSTSEC-2026-0620 waiver is
+gone. Breaking for consumers that generated keys with `random_from_rng(OsRng)`.
+
+## 2026-12-17 [pitfall]
+
+- `rand_core` 0.10 has no `OsRng`; `x25519-dalek` 3.0 offers `random()` behind its
+  `getrandom` feature.
+- `aead` 0.6 arrays (`hybrid-array`) convert from slices only with `try_from`; the old
+  `GenericArray::from_slice` panicked on a wrong length instead.

@@ -514,7 +514,7 @@ pub fn init_logging(filter: &str) -> anyhow::Result<()> {
 
 /// Generates a fresh private key.
 pub fn generate_key() -> StaticSecret {
-    StaticSecret::random_from_rng(rand_core::OsRng)
+    StaticSecret::random()
 }
 
 /// A 32-byte key in base64, as `wg` prints it.

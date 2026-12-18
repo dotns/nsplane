@@ -14,7 +14,6 @@ use nsplane_noise::noise::rate_limiter::{HandshakeBudget, RateLimiter};
 use nsplane_noise::noise::{Tunn, TunnResult};
 use nsplane_noise::x25519::{PublicKey, StaticSecret};
 use nsplane_packet::{PeerId, TransportId};
-use rand_core::{OsRng, RngCore};
 
 use crate::allowed_ips::AllowedIps;
 use crate::peer::Peer;
@@ -797,7 +796,12 @@ impl IndexLfsr {
     fn random_index() -> u32 {
         const LFSR_MAX: u32 = 0x00ff_ffff; // 24-bit seed
         loop {
-            let i = OsRng.next_u32() & LFSR_MAX;
+            #[allow(
+                clippy::expect_used,
+                reason = "INVARIANT: the system random source is available"
+            )]
+            let i = getrandom::u32().expect("INVARIANT: the system random source is available")
+                & LFSR_MAX;
             if i > 0 {
                 // LFSR seed must be non-zero
                 return i;
@@ -838,7 +842,7 @@ mod tests {
     use nsplane_packet::{Ecn, Path, TransportId};
 
     fn key() -> PublicKey {
-        PublicKey::from(&StaticSecret::random_from_rng(OsRng))
+        PublicKey::from(&StaticSecret::random())
     }
 
     fn net(s: &str) -> AllowedIp {
@@ -851,7 +855,7 @@ mod tests {
 
     fn table() -> PeerTable {
         let mut table = PeerTable::new(100, false);
-        table.set_private_key(StaticSecret::random_from_rng(OsRng));
+        table.set_private_key(StaticSecret::random());
         table
     }
 
@@ -1004,7 +1008,7 @@ mod tests {
     fn set_private_key_rekeys_the_table() {
         let mut table = table();
         let id = add(&mut table, key(), &[]);
-        let own = StaticSecret::random_from_rng(OsRng);
+        let own = StaticSecret::random();
         let public = PublicKey::from(&own);
 
         table.set_private_key(own.clone());
@@ -1032,7 +1036,7 @@ mod tests {
         assert!(table.peer(id).unwrap().shared_tunnel().is_none());
 
         let mut table = PeerTable::new(100, true);
-        table.set_private_key(StaticSecret::random_from_rng(OsRng));
+        table.set_private_key(StaticSecret::random());
         let id = add(&mut table, key(), &[]);
         assert!(table.shared_tunnels());
         assert!(table.peer(id).unwrap().shared_tunnel().is_some());
@@ -1182,9 +1186,9 @@ mod tests {
     #[test]
     fn identities_are_added_refused_and_removed() {
         let mut table = PeerTable::new(100, false);
-        let default = StaticSecret::random_from_rng(OsRng);
+        let default = StaticSecret::random();
         table.set_private_key(default.clone());
-        let own = StaticSecret::random_from_rng(OsRng);
+        let own = StaticSecret::random();
 
         let first = table.add_identity(own.clone(), None).unwrap();
         assert_ne!(first, LocalIdentityId::DEFAULT);
@@ -1194,10 +1198,7 @@ mod tests {
 
         let transports: Arc<[TransportId]> = Arc::from([TransportId::new(3)]);
         let second = table
-            .add_identity(
-                StaticSecret::random_from_rng(OsRng),
-                Some(Arc::clone(&transports)),
-            )
+            .add_identity(StaticSecret::random(), Some(Arc::clone(&transports)))
             .unwrap();
         assert!(second > first);
         let identity = table.identity(second).unwrap();
@@ -1216,18 +1217,14 @@ mod tests {
         assert!(table.identity(first).is_none());
 
         // Ids are never reused.
-        let third = table
-            .add_identity(StaticSecret::random_from_rng(OsRng), None)
-            .unwrap();
+        let third = table.add_identity(StaticSecret::random(), None).unwrap();
         assert!(third > second);
     }
 
     #[test]
     fn the_default_identity_may_lack_a_key_but_its_peers_need_one() {
         let mut table = PeerTable::new(100, false);
-        let identity = table
-            .add_identity(StaticSecret::random_from_rng(OsRng), None)
-            .unwrap();
+        let identity = table.add_identity(StaticSecret::random(), None).unwrap();
         assert_eq!(table.keyed_identities().count(), 1);
         assert_eq!(
             table.apply(&PeerConfig::new(key()), Instant::now()),
@@ -1240,9 +1237,7 @@ mod tests {
     #[test]
     fn a_peer_of_an_unknown_identity_is_refused() {
         let mut table = table();
-        let identity = table
-            .add_identity(StaticSecret::random_from_rng(OsRng), None)
-            .unwrap();
+        let identity = table.add_identity(StaticSecret::random(), None).unwrap();
         assert!(table.remove_identity(identity));
         let mut config = PeerConfig::new(key());
         config.local_identity = Some(identity);
@@ -1256,9 +1251,7 @@ mod tests {
     #[test]
     fn one_remote_key_under_two_identities_is_two_peers() {
         let mut table = table();
-        let identity = table
-            .add_identity(StaticSecret::random_from_rng(OsRng), None)
-            .unwrap();
+        let identity = table.add_identity(StaticSecret::random(), None).unwrap();
         let remote = key();
         let default_peer = add(&mut table, remote, &["10.0.0.0/24"]);
         let other_peer = add_in(&mut table, identity, remote);
@@ -1299,9 +1292,7 @@ mod tests {
     #[test]
     fn removal_drops_only_that_identitys_peer_and_index() {
         let mut table = table();
-        let identity = table
-            .add_identity(StaticSecret::random_from_rng(OsRng), None)
-            .unwrap();
+        let identity = table.add_identity(StaticSecret::random(), None).unwrap();
         let remote = key();
         let default_peer = add(&mut table, remote, &["10.0.0.0/24"]);
         let other_peer = add_in(&mut table, identity, remote);
@@ -1331,9 +1322,7 @@ mod tests {
             last = table.generation();
             moved
         };
-        let identity = table
-            .add_identity(StaticSecret::random_from_rng(OsRng), None)
-            .unwrap();
+        let identity = table.add_identity(StaticSecret::random(), None).unwrap();
         assert!(moved(&table));
         let peer = key();
         add(&mut table, peer, &["10.0.0.0/8"]);
@@ -1353,9 +1342,7 @@ mod tests {
     #[test]
     fn clear_keeps_the_identities() {
         let mut table = table();
-        let identity = table
-            .add_identity(StaticSecret::random_from_rng(OsRng), None)
-            .unwrap();
+        let identity = table.add_identity(StaticSecret::random(), None).unwrap();
         add_in(&mut table, identity, key());
         add(&mut table, key(), &[]);
         table.clear();
@@ -1368,9 +1355,9 @@ mod tests {
     #[test]
     fn peers_initiate_with_their_identitys_key_and_set_private_key_rekeys_default_peers_only() {
         let mut table = table();
-        let own = StaticSecret::random_from_rng(OsRng);
+        let own = StaticSecret::random();
         let identity = table.add_identity(own.clone(), None).unwrap();
-        let remote = StaticSecret::random_from_rng(OsRng);
+        let remote = StaticSecret::random();
         let default_peer = add(&mut table, PublicKey::from(&remote), &[]);
         let other_peer = add_in(&mut table, identity, PublicKey::from(&remote));
 
@@ -1384,7 +1371,7 @@ mod tests {
             PublicKey::from(&own)
         );
 
-        let new_default = StaticSecret::random_from_rng(OsRng);
+        let new_default = StaticSecret::random();
         table.set_private_key(new_default.clone());
         assert_eq!(
             initiator_key(&mut table, default_peer, &remote),
@@ -1412,7 +1399,7 @@ mod tests {
         let mut table = table();
         let transports: Arc<[TransportId]> = Arc::from([TransportId::new(1), TransportId::new(2)]);
         let identity = table
-            .add_identity(StaticSecret::random_from_rng(OsRng), Some(transports))
+            .add_identity(StaticSecret::random(), Some(transports))
             .unwrap();
         let restricted = add_in(&mut table, identity, key());
         let unrestricted = add(&mut table, key(), &[]);
@@ -1442,9 +1429,7 @@ mod tests {
     }
 
     fn identity(table: &mut PeerTable) -> LocalIdentityId {
-        table
-            .add_identity(StaticSecret::random_from_rng(OsRng), None)
-            .unwrap()
+        table.add_identity(StaticSecret::random(), None).unwrap()
     }
 
     #[test]

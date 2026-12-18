@@ -104,7 +104,6 @@ use nsplane_examples::out;
 use nsplane_examples::status::{Status, netstack_json};
 use nsplane_netstack::{DEFAULT_MTU, NetStack, NetStackConfig, NetStackHandle, TcpConnection};
 use nsplane_packet::IpPacket;
-use rand_core::{OsRng, RngCore as _};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -843,13 +842,13 @@ impl Drop for Session {
 
 /// A fresh session id.
 fn session_id() -> String {
-    format!("{:016x}", OsRng.next_u64())
+    format!("{:016x}", nsplane_examples::os_random::u64())
 }
 
 /// `len` random bytes.
 fn file(len: usize) -> Arc<Vec<u8>> {
     let mut data = vec![0; len];
-    OsRng.fill_bytes(&mut data);
+    nsplane_examples::os_random::fill(&mut data);
     Arc::new(data)
 }
 
@@ -1246,7 +1245,7 @@ async fn session_only(r: &Node, s: &Node) -> anyhow::Result<()> {
     ensure!(r.peer_count().await? == 0 && s.peer_count().await? == 0);
     let (mut at_r, mut at_s) = mailbox();
     let mut session_psk = [0; 32];
-    OsRng.fill_bytes(&mut session_psk);
+    nsplane_examples::os_random::fill(&mut session_psk);
     let data = file(FILE_LEN);
     let digest = sha256(&data);
     at_s.send(Message::Hello {
@@ -1345,7 +1344,7 @@ async fn cross_namespace(h: &Node, s: &Node, c: &Node, v6: bool) -> anyhow::Resu
     // S becomes a session-only peer of the hub through the mailbox.
     let (mut at_h, mut at_s) = mailbox();
     let mut psk = [0; 32];
-    OsRng.fill_bytes(&mut psk);
+    nsplane_examples::os_random::fill(&mut psk);
     at_s.send(Message::Hello {
         contact: s.contact(v6),
         preshared_key: Some(psk),
@@ -1403,7 +1402,7 @@ async fn tun_outbound(a: &Node, t: &Node, v6: bool) -> anyhow::Result<()> {
     let (a_addr, t_addr) = (a.addr(v6), t.addr(v6));
     let (mut at_a, mut at_t) = mailbox();
     let mut psk = [0; 32];
-    OsRng.fill_bytes(&mut psk);
+    nsplane_examples::os_random::fill(&mut psk);
     let data = file(FILE_LEN);
     let digest = sha256(&data);
     at_t.send(Message::Hello {

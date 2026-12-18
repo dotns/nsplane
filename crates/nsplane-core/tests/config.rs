@@ -12,7 +12,6 @@ use std::time::Duration;
 use common::{Net, ip4, udp4};
 use nsplane_core::x25519::StaticSecret;
 use nsplane_core::{AllowedIp, ConfigChange, CoreConfig, Event, Output, Path, reasons};
-use rand_core::OsRng;
 
 fn handshakes(events: &[Event]) -> usize {
     events
@@ -210,7 +209,7 @@ fn set_private_key_clears_sessions_and_handshakes_with_the_new_key() {
     let old_key = net.public_key(0);
     net.clear_logs();
 
-    let key = StaticSecret::random_from_rng(OsRng);
+    let key = StaticSecret::random();
     net.configure(0, ConfigChange::SetPrivateKey(key.clone()));
     net.keys[0] = key;
     assert_eq!(net.cores[0].public_key(), Some(net.public_key(0)));

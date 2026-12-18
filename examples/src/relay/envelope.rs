@@ -29,7 +29,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey};
-use rand_core::{OsRng, RngCore as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -321,7 +320,7 @@ pub fn unix_now_secs() -> Result<u64, Error> {
 /// 16 random bytes from the OS.
 pub fn random_nonce() -> [u8; 16] {
     let mut nonce = [0u8; 16];
-    OsRng.fill_bytes(&mut nonce);
+    crate::os_random::fill(&mut nonce);
     nonce
 }
 
@@ -336,7 +335,7 @@ impl MachineKey {
     /// A fresh random key.
     pub fn generate() -> Self {
         let mut seed = [0u8; 32];
-        OsRng.fill_bytes(&mut seed);
+        crate::os_random::fill(&mut seed);
         Self(SigningKey::from_bytes(&seed))
     }
 

@@ -9,12 +9,11 @@ use crate::noise::errors::WireGuardError;
 use crate::noise::session::Session;
 use crate::sleepyinstant::Instant;
 use crate::x25519;
-use aead::AeadInPlace;
+use aead::AeadInOut;
 use aws_lc_rs::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use blake2::digest::{FixedOutput, KeyInit};
 use blake2::{Blake2s256, Blake2sMac, Digest};
 use chacha20poly1305::XChaCha20Poly1305;
-use rand_core::OsRng;
 use std::time::{Duration, SystemTime};
 use subtle::ConstantTimeEq;
 use zerocopy::FromBytes;
@@ -64,10 +63,11 @@ fn hmac_blake2s(key: &[u8; KEY_LEN]) -> HmacBlake2s {
 #[inline]
 fn keyed_blake2s<const N: usize, O>(key: &[u8; N]) -> Blake2sMac<O>
 where
-    O: blake2::digest::typenum::Unsigned
-        + blake2::digest::typenum::IsLessOrEqual<blake2::digest::consts::U32>
-        + blake2::digest::generic_array::ArrayLength<u8>,
-    blake2::digest::typenum::LeEq<O, blake2::digest::consts::U32>: blake2::digest::typenum::NonZero,
+    O: blake2::digest::array::ArraySize
+        + blake2::digest::typenum::IsLessOrEqual<
+            blake2::digest::consts::U32,
+            Output = blake2::digest::typenum::True,
+        >,
 {
     const { assert!(N > 0 && N <= KEY_LEN, "keyed BLAKE2s keys are 1..=32 bytes") };
     #[allow(
@@ -806,7 +806,15 @@ impl Handshake {
         // Decrypted in place, in a buffer that is wiped when the cookie is dropped.
         let mut cookie = Zeroizing::new(*ciphertext);
         XChaCha20Poly1305::new(&key.into())
-            .decrypt_in_place_detached(packet.nonce.into(), &mac1, &mut cookie[..], tag.into())
+            .decrypt_inout_detached(
+                packet
+                    .nonce
+                    .try_into()
+                    .map_err(|_| WireGuardError::InvalidPacket)?,
+                &mac1,
+                (&mut cookie[..]).into(),
+                tag.try_into().map_err(|_| WireGuardError::InvalidPacket)?,
+            )
             .map_err(|_| WireGuardError::InvalidAeadTag)?;
 
         self.cookies.write_cookie = Some(cookie);
@@ -865,7 +873,7 @@ impl Handshake {
         let mut hash = INITIAL_CHAIN_HASH;
         hash = b2s_hash(&hash, self.params.peer_static_public.as_bytes());
         // initiator.ephemeral_private = DH_GENERATE()
-        let ephemeral_private = x25519::ReusableSecret::random_from_rng(OsRng);
+        let ephemeral_private = x25519::ReusableSecret::random();
         // msg.message_type = 1
         // msg.reserved_zero = { 0, 0, 0 }
         *message_type = HANDSHAKE_INIT.into();
@@ -958,7 +966,7 @@ impl Handshake {
         } = msg;
 
         // responder.ephemeral_private = DH_GENERATE()
-        let ephemeral_private = x25519::ReusableSecret::random_from_rng(OsRng);
+        let ephemeral_private = x25519::ReusableSecret::random();
         let local_index = self.inc_index();
         // msg.message_type = 2
         // msg.reserved_zero = { 0, 0, 0 }
@@ -1130,7 +1138,7 @@ mod tests {
     }
 
     fn key_pair() -> (x25519::StaticSecret, x25519::PublicKey) {
-        let private = x25519::StaticSecret::random_from_rng(OsRng);
+        let private = x25519::StaticSecret::random();
         let public = x25519::PublicKey::from(&private);
         (private, public)
     }
@@ -1241,7 +1249,7 @@ mod tests {
             assert!(!handshake.is_in_progress());
 
             // Anyone can compute the static-static secret of such a peer: it is all zero.
-            let ephemeral_private = x25519::ReusableSecret::random_from_rng(OsRng);
+            let ephemeral_private = x25519::ReusableSecret::random();
             let forged = forge_initiation(
                 &responder_public,
                 x25519::PublicKey::from(&ephemeral_private).to_bytes(),

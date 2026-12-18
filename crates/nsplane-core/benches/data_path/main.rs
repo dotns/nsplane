@@ -40,7 +40,6 @@ use nsplane_core::{
     AllowedIp, ConfigChange, Core, CoreConfig, Ecn, Input, LocalIdentityId, Output, PacketBuf,
     Path, PeerConfig, TransportId,
 };
-use rand_core::OsRng;
 
 /// Capacity of the packet buffers: room for any bench packet and its WireGuard overhead.
 const BUF_CAPACITY: usize = 2048;
@@ -113,8 +112,8 @@ fn pump(cores: &mut [Core; 2], now: Instant) -> usize {
 /// A pair of cores with an established session, on the real clock.
 fn connected_pair() -> (Core, Core) {
     let now = Instant::now();
-    let a_key = StaticSecret::random_from_rng(OsRng);
-    let b_key = StaticSecret::random_from_rng(OsRng);
+    let a_key = StaticSecret::random();
+    let b_key = StaticSecret::random();
     let (a_pub, b_pub) = (PublicKey::from(&a_key), PublicKey::from(&b_key));
     let mut cores = [core(a_key, b_pub, 1, now), core(b_key, a_pub, 0, now)];
     let peer = cores[0].peer_id(&b_pub).unwrap();
@@ -184,12 +183,7 @@ fn identity_core(
 /// identities, on the real clock.
 fn connected_identity_pair() -> (Core, Core) {
     let now = Instant::now();
-    let keys = [0, 1].map(|_| {
-        [
-            StaticSecret::random_from_rng(OsRng),
-            StaticSecret::random_from_rng(OsRng),
-        ]
-    });
+    let keys = [0, 1].map(|_| [StaticSecret::random(), StaticSecret::random()]);
     let public = keys.each_ref().map(|k| k.each_ref().map(PublicKey::from));
     let [a_keys, b_keys] = keys;
     let mut cores = [
@@ -214,8 +208,8 @@ fn connected_identity_pair() -> (Core, Core) {
 
 /// A pair of tunnels with an established session, as in nsplane-noise's `data_path` bench.
 fn connected_tunnels() -> (Tunn, Tunn) {
-    let a_key = StaticSecret::random_from_rng(OsRng);
-    let b_key = StaticSecret::random_from_rng(OsRng);
+    let a_key = StaticSecret::random();
+    let b_key = StaticSecret::random();
     let (a_pub, b_pub) = (PublicKey::from(&a_key), PublicKey::from(&b_key));
     let mut a = Tunn::new(a_key, b_pub, None, None, 1, None);
     let mut b = Tunn::new(b_key, a_pub, None, None, 2, None);
