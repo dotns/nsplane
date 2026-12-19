@@ -215,6 +215,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b0f73270c90b44a606fe795a9343b4dcdde2ba004e100a2657480afc6c70dfd7"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -327,6 +328,7 @@ dependencies = [
  "block-buffer",
  "crypto-common",
  "inout",
+ "zeroize",
 ]
 
 [[package]]
@@ -585,6 +587,7 @@ dependencies = [
  "const-oid",
  "crypto-common",
  "ctutils",
+ "zeroize",
 ]
 
 [[package]]
@@ -791,6 +794,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "typenum",
+ "zeroize",
 ]
 
 [[package]]
@@ -1149,12 +1153,14 @@ dependencies = [
  "aws-lc-rs",
  "blake2",
  "chacha20poly1305",
+ "cipher",
  "criterion",
  "etherparse",
  "getrandom 0.4.4",
  "hmac",
  "nix",
  "parking_lot",
+ "poly1305",
  "portable-atomic",
  "subtle",
  "tracing",
@@ -1385,6 +1391,7 @@ checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
 dependencies = [
  "cpufeatures",
  "universal-hash",
+ "zeroize",
 ]
 
 [[package]]

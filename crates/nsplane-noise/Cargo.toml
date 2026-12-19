@@ -31,18 +31,26 @@ x25519-dalek = { version = "3.0.0", features = [
 ] }
 getrandom = "0.4.3"
 chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
+# Not used by name: these enable the wiping that `chacha20poly1305/zeroize` leaves off, of
+# the unused keystream (`cipher`, through `block-buffer`) and of the Poly1305 state.
+cipher = { version = "0.5.2", features = ["zeroize"] }
+poly1305 = { version = "0.9.1", features = ["zeroize"] }
 aead = "0.6.1"
-blake2 = "0.11.0"
-hmac = "0.13.0"
+blake2 = { version = "0.11.0", features = ["zeroize"] }
 zeroize = { version = "1.8.2", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", default-features = false, features = ["time"] }
 
 [dev-dependencies]
+hmac = "0.13.0"
 etherparse = "0.13"
 criterion = { version = "0.8.2", features = ["html_reports"] }
 
 [[bench]]
 name = "data_path"
 harness = false
+
+[package.metadata.cargo-shear]
+# Present for its `zeroize` feature only.
+ignored = ["poly1305"]
