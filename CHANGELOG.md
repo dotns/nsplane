@@ -71,9 +71,9 @@ receipts and can approve handshake replies, and the crypto dependencies move to
   4.1.3 gone, the waiver for RUSTSEC-2026-0620 is removed from `deny.toml`.
 - Locked dependencies updated to their latest compatible releases, among them `aws-lc-rs`
   1.20.0, `rustls` 0.23.49, `tokio` 1.54.2 and `wintun-bindings` 0.7.41.
-- nsplane-netstack: the smoltcp fork is fetched from a private git repository at tag
-  `v0.14.0-nsplane.16`. Building the crate needs read access to it; `deny.toml` allows
-  that source in place of the previous public fork.
+- nsplane-netstack: the smoltcp fork is at tag `v0.14.0-nsplane.16`, fetched from the
+  public repository `https://github.com/dotns/smoltcp.git`; a build needs no credentials.
+  `deny.toml` allows that source.
 
 ### Fixed
 
