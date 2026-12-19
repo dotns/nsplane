@@ -49,15 +49,39 @@ pub(crate) fn b2s_hash(data1: &[u8], data2: &[u8]) -> [u8; 32] {
     hash.finalize().into()
 }
 
-type HmacBlake2s = hmac::SimpleHmac<Blake2s256>;
+// The handshake hashes chaining keys and Diffie-Hellman results. With its `zeroize`
+// feature BLAKE2s wipes its state and its block buffer when dropped: this fails to compile
+// when the feature is lost.
+const _: fn() = || {
+    const fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+    wiped_on_drop::<blake2::Blake2sVarCore>();
+    wiped_on_drop::<Blake2sMac<blake2::digest::consts::U16>>();
+};
 
-#[inline]
-fn hmac_blake2s(key: &[u8; KEY_LEN]) -> HmacBlake2s {
-    #[allow(
-        clippy::expect_used,
-        reason = "INVARIANT: HMAC accepts keys of any length"
-    )]
-    HmacBlake2s::new_from_slice(key).expect("INVARIANT: HMAC accepts keys of any length")
+/// Block length of BLAKE2s, the length of the HMAC key pads.
+const B2S_BLOCK_LEN: usize = 64;
+
+/// HMAC-BLAKE2s (RFC 2104) of the concatenated `data`.
+///
+/// Written out here and not taken from the `hmac` crate, whose state keeps the padded key
+/// until its memory is reused: both pads and the inner hash are wiped on return.
+fn hmac_blake2s(key: &[u8; KEY_LEN], data: &[&[u8]]) -> Zeroizing<[u8; 32]> {
+    let mut ipad = Zeroizing::new([0x36_u8; B2S_BLOCK_LEN]);
+    let mut opad = Zeroizing::new([0x5c_u8; B2S_BLOCK_LEN]);
+    for ((i, o), k) in ipad.iter_mut().zip(opad.iter_mut()).zip(key) {
+        *i ^= k;
+        *o ^= k;
+    }
+    let mut inner = Blake2s256::new();
+    inner.update(&ipad[..]);
+    for part in data {
+        inner.update(part);
+    }
+    let inner = Zeroizing::new(<[u8; 32]>::from(inner.finalize()));
+    let mut outer = Blake2s256::new();
+    outer.update(&opad[..]);
+    outer.update(&inner[..]);
+    Zeroizing::new(outer.finalize().into())
 }
 
 #[inline]
@@ -80,20 +104,13 @@ where
 #[inline]
 /// RFC 2401 HMAC+Blake2s, not to be confused with *keyed* Blake2s
 pub(crate) fn b2s_hmac(key: &[u8; KEY_LEN], data1: &[u8]) -> Zeroizing<[u8; 32]> {
-    use blake2::digest::Update;
-    let mut hmac = hmac_blake2s(key);
-    hmac.update(data1);
-    Zeroizing::new(hmac.finalize_fixed().into())
+    hmac_blake2s(key, &[data1])
 }
 
 #[inline]
 /// Like `b2s_hmac`, but chain data1 and data2 together
 pub(crate) fn b2s_hmac2(key: &[u8; KEY_LEN], data1: &[u8], data2: &[u8]) -> Zeroizing<[u8; 32]> {
-    use blake2::digest::Update;
-    let mut hmac = hmac_blake2s(key);
-    hmac.update(data1);
-    hmac.update(data2);
-    Zeroizing::new(hmac.finalize_fixed().into())
+    hmac_blake2s(key, &[data1, data2])
 }
 
 #[inline]
@@ -1032,6 +1049,33 @@ impl Handshake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hmac_blake2s_matches_the_hmac_crate() {
+        use hmac::Mac as _;
+        let reference = |key: &[u8; KEY_LEN], parts: &[&[u8]]| -> [u8; 32] {
+            let mut mac = hmac::SimpleHmac::<Blake2s256>::new_from_slice(key).expect("any key");
+            for part in parts {
+                mac.update(part);
+            }
+            mac.finalize().into_bytes().into()
+        };
+        let long = [0x5a_u8; 200];
+        for key in [[0_u8; KEY_LEN], [0xff; KEY_LEN], [0x17; KEY_LEN]] {
+            for data in [
+                &b""[..],
+                b"a",
+                &long[..63],
+                &long[..64],
+                &long[..65],
+                &long[..],
+            ] {
+                assert_eq!(*b2s_hmac(&key, data), reference(&key, &[data]));
+                let (head, tail) = data.split_at(data.len() / 3);
+                assert_eq!(*b2s_hmac2(&key, head, tail), reference(&key, &[head, tail]));
+            }
+        }
+    }
 
     #[test]
     fn debug_of_a_received_initiation_hides_the_chaining_key() {

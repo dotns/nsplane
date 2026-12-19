@@ -5,6 +5,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- nsplane-noise: the XChaCha20-Poly1305 cipher of the cookie exchange wipes its key copy,
+  its one-time Poly1305 key, its ChaCha20 state and its unused keystream again when
+  dropped. `chacha20poly1305` 0.10 did so unconditionally; 0.11 does it only with its
+  `zeroize` feature, and the keystream buffer only with that of `cipher`. 0.25.0 enabled
+  neither. Transport data is not affected: its keys are held by `aws-lc-rs`.
+
+### Changed
+
+- nsplane-noise: more handshake key material is wiped when it goes out of use. BLAKE2s
+  wipes its state and block buffer (`blake2/zeroize`) and Poly1305 its state
+  (`poly1305/zeroize`). HMAC-BLAKE2s is computed in the crate with wiped key pads and inner
+  hash: the `hmac` crate keeps the padded chaining key in its state, with or without its
+  `zeroize` feature. A test compares the result with that crate, which is a
+  dev-dependency now. Compile-time assertions fail the build when one of the wiping
+  features is lost.
+
 ## [0.25.0] - 2026-12-18
 
 Netstack TCP gains opt-in window auto-tuning with SACK recovery and pacing, the ACL gate
