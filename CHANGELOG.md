@@ -5,6 +5,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.1] - 2026-12-19
+
+Key material that 0.25.0 stopped wiping is wiped again, and the handshake hashes wipe more
+of theirs.
+
 ### Fixed
 
 - nsplane-noise: the XChaCha20-Poly1305 cipher of the cookie exchange wipes its key copy,
