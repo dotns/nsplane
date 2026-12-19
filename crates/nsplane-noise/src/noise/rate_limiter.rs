@@ -21,6 +21,14 @@ use parking_lot::Mutex;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+// The cookie cipher wipes its key copy, the one-time Poly1305 key and the ChaCha20 state
+// when dropped. `chacha20poly1305` does that only with its `zeroize` feature: this fails
+// to compile when the feature is lost.
+const _: fn() = || {
+    const fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+    wiped_on_drop::<XChaCha20Poly1305>();
+};
+
 const COOKIE_REFRESH: u64 = 128; // Use 128 and not 120 so the compiler can optimize out the division
 const COOKIE_SIZE: usize = 16;
 const COOKIE_NONCE_SIZE: usize = 24;

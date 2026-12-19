@@ -5,6 +5,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- nsplane-noise: the XChaCha20-Poly1305 cipher of the cookie exchange wipes its key copy,
+  its one-time Poly1305 key and its ChaCha20 state again when dropped. `chacha20poly1305`
+  0.10 did so unconditionally and 0.11 only with its `zeroize` feature, which 0.25.0 did
+  not enable. Transport data is not affected: its keys are held by `aws-lc-rs`.
+
 ## [0.25.0] - 2026-12-18
 
 Netstack TCP gains opt-in window auto-tuning with SACK recovery and pacing, the ACL gate
