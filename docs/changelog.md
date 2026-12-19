@@ -1115,3 +1115,17 @@ gone. Breaking for consumers that generated keys with `random_from_rng(OsRng)`.
 Released 0.25.0 after eight release candidates: netstack window auto-tuning with SACK
 recovery and pacing, exact TCP flow close and retirement in the ACL gate, explicit path
 receipts and handshake reply approval, and the move to `curve25519-dalek` 5.
+
+## 2026-12-19 [release]
+
+Released 0.25.1: the cookie cipher wipes its key material and unused keystream again
+(`chacha20poly1305/zeroize`, `cipher/zeroize`), BLAKE2s and Poly1305 wipe their state, and
+HMAC-BLAKE2s is computed in the crate with wiped key pads.
+
+## 2026-12-19 [pitfall]
+
+- A major upgrade of a RustCrypto crate can turn wiping from unconditional into a feature
+  that is off by default; nothing fails. Compare `cargo tree -e features` before and after
+  an upgrade, and assert `ZeroizeOnDrop` at compile time where a type offers it.
+- `hmac::SimpleHmac` keeps the padded key and has no wiping of its own; its `zeroize`
+  feature only reaches the digest.
