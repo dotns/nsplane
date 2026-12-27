@@ -99,7 +99,9 @@ stack with none of these sets no timer and takes no turn until it is woken.
   `unsupported`. Checksums are not verified, as for the rest of the ingress.
   Applying a message calls the fork's `tcp::Socket::reduce_mss`, which resends the data in
   flight at once from `SND.UNA` in segments of the new size, without a congestion window
-  or timer back-off (the drop was not congestion). The connection is found by a scan of
+  or timer back-off (the drop was not congestion). A loss among the resent data that the
+  peer shows by SACK starts selective recovery after one smoothed RTT; without SACK the
+  loss probes repair it. The connection is found by a scan of
   the socket set per message, so nothing is stored and the TCP path pays nothing: ICMP is
   classified after TCP and UDP. The lowered MSS lasts for the connection (no
   increase probing, RFC 1191's 10-minute timer is not implemented). UDP is out of scope:
@@ -364,7 +366,7 @@ stack with none of these sets no timer and takes no turn until it is woken.
 
 ### smoltcp fork
 
-smoltcp is a private fork (tag `v0.14.0-nsplane.16`, ADR
+smoltcp is a public fork (tag `v0.14.0-nsplane.17`, ADR
 [2026-10-03-smoltcp-fork](../decisions/2026-10-03-smoltcp-fork.md)): upstream smoltcp `main`
 at `c68ace4` plus the changes below. Upstream smoltcp itself keeps outstanding data under the
 retransmission timer when the peer's window closes (RFC 6298 5.1) and arms the zero-window

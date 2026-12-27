@@ -1155,3 +1155,8 @@ bytes, and `tcp_connect_timeout` replaces the 20 s constant.
 
 `20261227-2018-answered-session-slot`: the session of an answered initiation skips the ring slot of the
 current session, so it neither sends before its confirmation nor replaces a working session.
+
+## 2026-12-27 [progress]
+
+`20261227-1900-mtu-step-recovery`: smoltcp fork tag `v0.14.0-nsplane.17`. Losses among the data
+resent for a new path MTU start selective recovery instead of one probe for each hole.

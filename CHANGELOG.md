@@ -46,6 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tunnel sent on it at once, and a responder whose responses were lost eight times in a row
   replaced a working session with one the peer did not have. The current session now stays
   until the initiator's first transport message on the new one.
+- nsplane-netstack: a TCP sender no longer crawls for seconds after the path MTU dropped in
+  mid-flow. The data in flight is resent at once in segments of the new size, and a loss
+  among them was repaired one segment for each probe timeout. Towards a peer that offers
+  SACK such a loss now starts selective recovery after one smoothed RTT; without SACK it is
+  still repaired by probes (smoltcp fork tag `v0.14.0-nsplane.17`).
 
 ## [0.25.1] - 2026-12-19
 

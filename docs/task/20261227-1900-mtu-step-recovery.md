@@ -1,6 +1,6 @@
 # 20261227-1900-mtu-step-recovery Repair losses of the data resent for a new path MTU
 
-- **status**: in progress
+- **status**: completed
 - **priority**: P3
 - **owner**: roy
 - **createdAt**: 2026-12-27 19:00
@@ -48,8 +48,7 @@ before a hole counts as lost, and the drained queue that follows it.
 
 ## Remaining
 
-- Tag the fork commit, move the tag in `crates/nsplane-netstack/Cargo.toml` and
-  `Cargo.lock`, add the `CHANGELOG.md` entry and the tag's record in the ADR
-  `2026-10-03-smoltcp-fork`. The owner decides the release.
 - Not changed: a remote without SACK, and losses among the data resent after a
   retransmission timeout, are still repaired by probes.
+
+- complete: `nsplane-netstack` depends on fork tag `v0.14.0-nsplane.17` (`664be0c`).

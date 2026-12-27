@@ -285,3 +285,20 @@ The interface resumes a socket scan after device transmit exhaustion so ready
 sockets keep receiving service. Precise ACK RTT samples expire after a
 retransmission timeout and can be invalidated by validated probe evidence.
 Until fresh ACK feedback arrives, sends use individual pacing deadlines.
+
+Tag `v0.14.0-nsplane.17` (tag object `15d50a31558db3cf81f1fd4c6825e443bf710c4a`, commit
+`664be0c16f4fa889c36bd32cefda0fa71a6beaab`, branch `nsplane/upstream-c68ace4`, 2026-12-27)
+adds `664be0c` on `.16`: losses among the data that `reduce_mss` resends for a new path MTU
+are repaired by selective recovery. `reduce_mss` sets `recover` to SND.NXT so that duplicate
+ACKs of data the remote already holds start no fast retransmit, and that kept selective
+recovery off too: each lost segment waited for its own probe timeout. The scoreboard tells a
+loss from a duplicate, so it may now start the recovery, after one smoothed RTT in which the
+resent segments can fill the holes of the old flight; duplicate reports do not undo it. A
+remote without SACK is still repaired by probes. Measured with 32 MiB at 50 Mbit/s and a
+20 ms round trip, MTU 1500 to 1280 in mid-flow, three runs each: IPv4 7.3 to 10.2 s before
+and 6.1 s after, IPv6 12.0 to 12.5 s before and 6.3 s after. smoltcp's tests: 769 library
+tests with the default features, 809 with both congestion controllers, 517 with the features
+nsplane uses, all 23 feature sets of its CI script passed.
+
+The fork is public at `https://github.com/dotns/smoltcp.git` with every tag, `.14` to `.17`
+included: a build needs no credentials.
