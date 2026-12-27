@@ -24,10 +24,20 @@
 //!   original tuple: when it answers [`None`] or another `route`, the flow is
 //!   removed and the reply dropped ([`reasons::ROUTE_CHANGED`]): the route
 //!   fingerprint must remain current.
+//! - **Errors** (also [`Masquerade::reverse`]): an `ICMPv6` Destination
+//!   Unreachable, Packet Too Big, Time Exceeded or Parameter Problem (types 1
+//!   to 4) that quotes a forward packet of a recorded flow and is addressed to
+//!   that packet's source gets the LAN host's address as its destination, and
+//!   the quoted packet its original source address, port or identifier and
+//!   transport checksum. The sender of the error stays, as do its code, MTU
+//!   and pointer. The route is checked as for a reply. A truncated quote is
+//!   enough when it reaches the ports or the Echo identifier; a quoted
+//!   checksum that is cut off is left alone.
 //! - Everything else passes unchanged ([`MasqueradeVerdict::Pass`]): IPv4,
-//!   IPv6 with extension headers (fragments included), other protocols and
-//!   `ICMPv6` types, unparsable packets, packets whose length differs from
-//!   their IPv6 payload length, and replies of unknown flows.
+//!   IPv6 with extension headers (fragments included, also when quoted), other
+//!   protocols and `ICMPv6` types, unparsable packets, packets whose length
+//!   differs from their IPv6 payload length, replies and errors of unknown
+//!   flows, and the errors a LAN host sends.
 //!
 //! The transport checksum of a rewritten packet is recomputed over the IPv6
 //! pseudo-header (only UDP writes a result of zero as `0xffff`). With
@@ -37,8 +47,10 @@
 //! launder the corruption. Only such packets are verified: the first packet
 //! of a flow once the decision closure answered [`Some`] (a corrupt one
 //! records no flow), a later packet of a recorded flow before any route
-//! recheck, and a reply of a recorded flow before its route check. A packet
-//! the closure answers [`None`] for passes unchanged whatever its checksum.
+//! recheck, and a reply or error of a recorded flow before its route check. A
+//! packet the closure answers [`None`] for passes unchanged whatever its
+//! checksum. Of an error only its own checksum is verified, not that of the
+//! packet it quotes, which may be truncated.
 //!
 //! # Flows
 //!
@@ -50,13 +62,13 @@
 //! start; after [`MasqueradeConfig::tries`] tokens in use the packet
 //! is dropped ([`reasons::TOKENS_EXHAUSTED`]).
 //!
-//! - **Idle timeouts** per protocol (TCP, UDP, `ICMPv6`); every hit in either
-//!   direction refreshes a flow. Expiry is lazy: an expired flow goes when a
-//!   packet finds it, when its token is needed, when the table or its
-//!   source's share of it is full and by [`Masquerade::len`]. The table
-//!   keeps the earliest time any of its flows can expire, so a new flow that
-//!   finds the table full scans it only when a flow may have expired, not
-//!   once per packet.
+//! - **Idle timeouts** per protocol (TCP, UDP, `ICMPv6`); every packet and
+//!   reply refreshes its flow, an `ICMPv6` error does not. Expiry is lazy: an
+//!   expired flow goes when a packet finds it, when its token is needed, when
+//!   the table or its source's share of it is full and by
+//!   [`Masquerade::len`]. The table keeps the earliest time any of its flows
+//!   can expire, so a new flow that finds the table full scans it only when a
+//!   flow may have expired, not once per packet.
 //! - **Bounded**: a new flow when [`MasqueradeConfig::max_flows`] flows are
 //!   live is dropped ([`reasons::CAPACITY`]); no flow is evicted.
 //! - **Per-source quota**: the flows of one inside source address (the LAN
@@ -107,6 +119,7 @@
 //! loser finds the winner's flow under the lock and takes its source and
 //! token.
 
+mod icmp_error;
 pub mod reasons;
 
 #[cfg(test)]
@@ -123,6 +136,8 @@ use std::time::{Duration, Instant};
 
 use nsplane_packet::checksum::transport_checksum_v6;
 use nsplane_packet::{FiveTuple, PacketBuf, protocol};
+
+use self::icmp_error::IcmpError;
 
 /// Length of the IPv6 fixed header.
 const IPV6_HEADER: usize = 40;
@@ -235,7 +250,7 @@ pub enum MasqueradeVerdict {
 pub struct MasqueradeStats {
     /// Packets rewritten by [`Masquerade::forward`].
     pub forwarded: u64,
-    /// Replies restored by [`Masquerade::reverse`].
+    /// Replies and `ICMPv6` errors restored by [`Masquerade::reverse`].
     pub reversed: u64,
     /// Packets left alone in either direction ([`MasqueradeVerdict::Pass`]).
     pub passed: u64,
@@ -243,7 +258,7 @@ pub struct MasqueradeStats {
     pub tcp_not_syn: u64,
     /// Packets dropped with [`reasons::CAPACITY`].
     pub capacity: u64,
-    /// Replies (and, with
+    /// Replies and `ICMPv6` errors (and, with
     /// [`MasqueradeConfig::recheck_route_on_forward`], forward packets)
     /// dropped with [`reasons::ROUTE_CHANGED`], each removing its flow.
     pub route_changed: u64,
@@ -408,6 +423,19 @@ impl Table {
         }
         flow.last_seen = now;
         Some(*flow)
+    }
+
+    /// The live flow whose replies have the key `reply`, with its forward key;
+    /// does not refresh it.
+    fn peek_reply(
+        &self,
+        reply: &Key,
+        now: Instant,
+        config: &MasqueradeConfig,
+    ) -> Option<(Key, Flow)> {
+        let key = *self.replies.get(reply)?;
+        let flow = *self.flows.get(&key)?;
+        (!Self::is_expired(&flow, now, config)).then_some((key, flow))
     }
 
     /// Removes every expired flow; scans the table only when one may be
@@ -613,9 +641,10 @@ impl Masquerade {
         self.count(result, &self.counters.forwarded)
     }
 
-    /// Restores the destination of a reply of a recorded flow to the LAN
-    /// host, in place, after checking the flow's route with the decision
-    /// closure; see the [module docs](self).
+    /// Restores the destination of a reply of a recorded flow, or of an
+    /// `ICMPv6` error about one of its packets, to the LAN host, in place,
+    /// after checking the flow's route with the decision closure; see the
+    /// [module docs](self).
     pub fn reverse(&self, packet: &mut PacketBuf) -> MasqueradeVerdict {
         let result = self.reverse_inner(packet);
         self.count(result, &self.counters.reversed)
@@ -678,7 +707,7 @@ impl Masquerade {
 
     fn reverse_inner(&self, packet: &mut PacketBuf) -> Result<bool, &'static str> {
         let Some(info) = Info::parse(packet.as_packet(), true) else {
-            return Ok(false);
+            return self.reverse_error(packet);
         };
         let now = (self.clock)();
         let found = {
@@ -695,6 +724,24 @@ impl Masquerade {
             self.lock().set_closing(&key, true, &self.config);
         }
         info.rewrite(packet.as_packet_mut(), DST_ADDR, key.src, key.src_port);
+        Ok(true)
+    }
+
+    /// Restores an `ICMPv6` error that quotes a packet of a recorded flow.
+    fn reverse_error(&self, packet: &mut PacketBuf) -> Result<bool, &'static str> {
+        let Some(error) = IcmpError::parse(packet.as_packet()) else {
+            return Ok(false);
+        };
+        let now = (self.clock)();
+        let found = self.lock().peek_reply(&error.key, now, &self.config);
+        let Some((key, flow)) = found else {
+            return Ok(false);
+        };
+        if self.config.verify_checksums && !IcmpError::checksum_valid(packet.as_packet()) {
+            return Err(reasons::BAD_CHECKSUM);
+        }
+        self.recheck_route(&key, &flow)?;
+        error.rewrite(packet.as_packet_mut(), key.src, key.src_port);
         Ok(true)
     }
 
