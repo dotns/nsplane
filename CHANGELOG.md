@@ -5,6 +5,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- nsplane-tun: the crate compiles for Windows with `wintun-bindings` 0.7.41 again. That
+  release moved to `windows-sys` 0.101, whose `NET_LUID_LH` is another type than that of
+  0.61; `nsplane-tun` now uses 0.101 too and requires `wintun-bindings` 0.7.41.
+
 ## [0.25.1] - 2026-12-19
 
 Key material that 0.25.0 stopped wiping is wiped again, and the handshake hashes wipe more
