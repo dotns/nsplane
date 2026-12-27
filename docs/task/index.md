@@ -202,4 +202,6 @@ Each task is a single line linking to its detail file. All detailed information 
 
 - [x] [**20261209-0801-outbound-tcp-retirement Exact close and retirement of outbound TCP gate flows**](20261209-0801-outbound-tcp-retirement.md) `P2`
 - [x] [**20261217-1000-crypto-deps-curve25519-5 Move to curve25519-dalek 5 and the current RustCrypto line**](20261217-1000-crypto-deps-curve25519-5.md) `P2`
+
 - [x] [**20261227-1929-masquerade-icmpv6-errors Masquerade restores the ICMPv6 errors of a rewritten flow**](20261227-1929-masquerade-icmpv6-errors.md) `P3`
+- [x] [**20261227-1931-crossing-initiations Keep the open initiation when handshakes cross**](20261227-1931-crossing-initiations.md) `P1`
