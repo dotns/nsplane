@@ -4,14 +4,19 @@ use std::collections::HashMap;
 
 use smoltcp::iface::SocketHandle;
 use smoltcp::socket::tcp;
+use smoltcp::time::Duration as SmolDuration;
 
 use super::HANDSHAKE_TIMEOUT;
 use super::tuning::TcpSockets;
 use crate::config::TcpRto;
 use crate::throttle::LogLimit;
 
-/// Socket pool limits: sockets per port and in total, and each socket's buffer sizes and
-/// RTO bounds.
+/// Keep-alive intervals in one [`NetStackConfig::tcp_peer_timeout`](crate::NetStackConfig),
+/// so a live peer has several probes to answer before it counts as gone.
+const PEER_PROBES: u32 = 5;
+
+/// Socket pool limits: sockets per port and in total, and each socket's buffer sizes, RTO
+/// bounds and peer timeout.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Pool {
     pub(super) limit: usize,
@@ -20,6 +25,7 @@ pub(super) struct Pool {
     pub(super) window_max: Option<usize>,
     pub(super) rto: TcpRto,
     pub(super) send_pacing: bool,
+    pub(super) peer_timeout: Option<SmolDuration>,
 }
 
 pub(super) const fn tcp_listener_ready_for_promotion(state: tcp::State) -> bool {
@@ -27,7 +33,8 @@ pub(super) const fn tcp_listener_ready_for_promotion(state: tcp::State) -> bool 
 }
 
 /// A TCP socket tuned for relaying, with buffers of `rx_buffer` and `tx_buffer` bytes and
-/// the RTO bounds `rto`.
+/// the RTO bounds `rto`. With `peer_timeout` it probes a silent peer often enough for a live
+/// one to answer in time; the timeout itself is set once the connection is established.
 ///
 /// smoltcp derives the window-scale shift from the receive buffer's capacity here.
 pub(super) fn new_tcp_socket(
@@ -36,6 +43,7 @@ pub(super) fn new_tcp_socket(
     rto: TcpRto,
     window_max: Option<usize>,
     send_pacing: bool,
+    peer_timeout: Option<SmolDuration>,
 ) -> tcp::Socket<'static> {
     let rx_buf = tcp::SocketBuffer::new(vec![0u8; rx_buffer]);
     let tx_buf = tcp::SocketBuffer::new(vec![0u8; tx_buffer]);
@@ -50,7 +58,7 @@ pub(super) fn new_tcp_socket(
     // high-RTT overlay); Nagle adds an RTT of coalescing latency. A relay wants neither.
     socket.set_ack_delay(None);
     socket.set_nagle_enabled(false);
-    socket.set_keep_alive(None);
+    socket.set_keep_alive(peer_timeout.map(|timeout| timeout / PEER_PROBES));
     // Without congestion control smoltcp sends the whole peer window at once and, after a
     // timeout, all of it again; a path that drops part of such a burst (a full socket
     // buffer) loses the retransmission too and the timeouts double past 30 s. CUBIC
@@ -244,6 +252,7 @@ pub(super) fn ensure_tcp_listeners(
                 pool.rto,
                 pool.window_max,
                 pool.send_pacing,
+                pool.peer_timeout,
             );
             let _ = socket.listen(port);
             socket.set_timeout(Some(HANDSHAKE_TIMEOUT));

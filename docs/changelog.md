@@ -1135,3 +1135,18 @@ HMAC-BLAKE2s is computed in the crate with wiped key pads.
 `20261227-1931-crossing-initiations`: a handshake attempt stays open when the peer's crossing
 initiation is answered, until either handshake completes. Local packets no longer replace
 the open initiation, and the retry timer and `REKEY_ATTEMPT_TIME` cover it.
+
+## 2026-12-27 [progress]
+
+`20261227-1938-tcp-peer-timeout`: a quiet netstack TCP connection stays open while its peer answers.
+`NetStackConfig::tcp_peer_timeout` (default 5 minutes, with keep-alive probes) ends the ones
+whose peer is gone, `tcp_idle_timeout` (default off) is the former limit on application
+bytes, and `tcp_connect_timeout` replaces the 20 s constant.
+
+## 2026-12-27 [pitfall]
+
+- smoltcp's socket timeout fires on a quiet socket even without unacknowledged data, so it
+  needs keep-alive. It closes the socket like a normal end, so the bridge has to tell it
+  from the peer's FIN or the reader gets `Ok(0)` for a lost peer.
+- `set_keep_alive` on an idle established socket probes at once; set it when the socket is
+  created.

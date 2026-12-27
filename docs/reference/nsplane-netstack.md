@@ -11,7 +11,7 @@ input, per-flow revocation, optional reassembly, and an ownership query for loca
 
 | Part | Entry points | Supporting types |
 |---|---|---|
-| main | `NetStack` (`new`, `split`), `NetStackHandle` (`incoming_tcp`, `incoming_udp`, `incoming_pending`, `flow_events`, `connect_tcp`, `connect_tcp_from`, `bind_udp`, `connect_udp`, `connect_udp_from`, `discard_fragments`, `revoke_label`, `stats`, `retired_drops`, `owns`) | `Ownership`, `NetStackConfig` (`udp_allow_fragmentation`, `reassembly`, `max_revoked_labels`, `max_connections`, `listener_pool_per_source`), `ReassemblyConfig` (re-export), `NetStackSource` (`tcp_egress_drained`), `NetStackSink`, `TcpConnection` (`AsyncRead` + `AsyncWrite`, `unacked`, `last_ack`, `abort`, `control`, `ingress_label`), `UdpFlow` (`ingress_label`), `UdpReply`, `UdpSocket` (`send`, `peer_addr` for a connected one; each with `control`), `FlowControl` (`revoke`, `is_revoked`, `delivery`, `bind_context`, `context`), `RetirementReceipt` (`outcome`, `wait`), `RetirementOutcome` (`Retired`, `Failed`, `Unknown`), `DeliveryReceipt` (`outcome`, `wait`), `DeliveryOutcome` (`Delivered`, `NotDelivered`), `Undelivered` (`Rejected`, `TimedOut`, `ConnectionLimit`, `NoListener`, `HandshakeFailed`, `AcceptQueueFull`, `AcceptQueueGone`, `FlowLimit`, `Revoked`, `Stopped`), `FlowContext` (`domain`, `instance`), `NetStackStats`, `DEFAULT_MTU`, `MIN_MTU` |
+| main | `NetStack` (`new`, `split`), `NetStackHandle` (`incoming_tcp`, `incoming_udp`, `incoming_pending`, `flow_events`, `connect_tcp`, `connect_tcp_from`, `bind_udp`, `connect_udp`, `connect_udp_from`, `discard_fragments`, `revoke_label`, `stats`, `retired_drops`, `owns`) | `Ownership`, `NetStackConfig` (`udp_allow_fragmentation`, `reassembly`, `max_revoked_labels`, `max_connections`, `listener_pool_per_source`, `tcp_peer_timeout`, `tcp_idle_timeout`, `tcp_connect_timeout`), `ReassemblyConfig` (re-export), `NetStackSource` (`tcp_egress_drained`), `NetStackSink`, `TcpConnection` (`AsyncRead` + `AsyncWrite`, `unacked`, `last_ack`, `abort`, `control`, `ingress_label`), `UdpFlow` (`ingress_label`), `UdpReply`, `UdpSocket` (`send`, `peer_addr` for a connected one; each with `control`), `FlowControl` (`revoke`, `is_revoked`, `delivery`, `bind_context`, `context`), `RetirementReceipt` (`outcome`, `wait`), `RetirementOutcome` (`Retired`, `Failed`, `Unknown`), `DeliveryReceipt` (`outcome`, `wait`), `DeliveryOutcome` (`Delivered`, `NotDelivered`), `Undelivered` (`Rejected`, `TimedOut`, `ConnectionLimit`, `NoListener`, `HandshakeFailed`, `AcceptQueueFull`, `AcceptQueueGone`, `FlowLimit`, `Revoked`, `Stopped`), `FlowContext` (`domain`, `instance`), `NetStackStats`, `DEFAULT_MTU`, `MIN_MTU` |
 | admission | `NetStackConfig::admission`, `NetStackHandle::incoming_pending` | `Admission` (`Immediate`, `Decide { timeout, max_pending }`), `PendingFlow` (`protocol`, `peer_addr`, `local_addr`, `ingress_label`, `control`, `accept`, `reject`), `PendingProtocol` (`Tcp`, `Udp`) |
 | transparent mode | `NetStackConfig::transparent`, `NetStackHandle::flow_events` | `TransparentConfig` (`prefixes`, `max_connections`, `events`), `FlowEventsConfig` (`capacity`, `rate`, `burst`), `FlowEvent` (`at`, `protocol`, `src`, `dst`, `allow`, `reason`), `FlowEventReason` (`Admitted`, `Hook`, `Timeout`, `TableFull`, `ConnectionLimit`, `Prefix`) |
 
@@ -256,13 +256,39 @@ stack with none of these sets no timer and takes no turn until it is woken.
   RST, else in the next. A connection the peer already reset or closed is released without
   an RST. A `connect_tcp_from` of a port an aborted connection still holds is deferred by
   the driver and retried once that release frees the port, so it succeeds when issued right
-  after the abort. A connection without traffic for 5 minutes takes the same path, so the
-  idle timeout also sends the peer an RST before the release. Unused, the abort costs one
+  after the abort. The idle timeout takes the same path, so it also sends the peer an RST
+  before the release. Unused, the abort costs one
   state compare under the connection's existing lock and two empty-`Vec` takes per driver
   turn. After a reset by the peer, reads return the bytes received before it and then fail
-  with `ConnectionReset` (smoltcp fork `Socket::reset_received`); after the idle timeout
-  they fail with `TimedOut`, the unread bytes discarded. Neither ends with `Ok(0)`, which
+  with `ConnectionReset` (smoltcp fork `Socket::reset_received`); after the peer timeout
+  they return the bytes received and then fail with `TimedOut`, and after the idle timeout
+  they fail with `TimedOut`, the unread bytes discarded. None ends with `Ok(0)`, which
   only the peer's FIN gives. Writes fail with `BrokenPipe`.
+### Quiet connections and timeouts
+
+- A quiet connection stays open while its peer answers. The stack resets it, with an RST to
+  the peer, in three cases:
+
+  | Limit | Counts from | Default |
+  |---|---|---|
+  | `NetStackConfig::tcp_peer_timeout` | the last segment the peer sent within the connection, an ACK without data included; or the first byte sent after a quiet time | 5 minutes |
+  | `NetStackConfig::tcp_idle_timeout` | the last application byte moved between the socket and the connection's stream buffers, in either direction; ACKs, keep-alives of either side and window probes do not count | `None`: no limit |
+  | a dropped `TcpConnection` (fixed) | the drop, or the last byte moved after it; `tcp_idle_timeout` applies instead when it is shorter | 5 minutes |
+
+- The peer timeout is smoltcp's socket timeout together with its keep-alive at a fifth of
+  it: a connection without a segment in either direction for that long sends a probe (one
+  byte below the window), which a live peer answers with an ACK. Unacknowledged data and a
+  closed window have their own retransmissions and probes, whose answers count too. Window
+  probes back off to one a minute, which is why the timeout is at least 2 minutes.
+- With the defaults a quiet connection costs one probe and one ACK a minute. This traffic
+  keeps a WireGuard session below it in use. `tcp_peer_timeout = None` sends no probes, and
+  a connection whose peer is gone then stays until the application ends it.
+- A gateway whose peers hold many quiet connections bounds them with `tcp_idle_timeout`, or
+  with `max_connections`. TCP keep-alives of the programs behind the connection do not
+  extend `tcp_idle_timeout`; only application bytes do.
+- `NetStackConfig::tcp_connect_timeout` (default 20 s) is how long `connect_tcp` waits for
+  the handshake before it fails with `TimedOut`. The SYN schedule follows
+  `tcp_initial_rto`, doubling: 0, 1, 3, 7 and 15 s with the defaults.
 ### Connected UDP sockets
 
 - `connect_udp` / `connect_udp_from` open a `UdpSocket` connected to one remote: the local
@@ -844,6 +870,9 @@ too: a `match` on it outside the crate needs a wildcard arm.
 | TCP send pacing | `NetStackConfig::tcp_send_pacing = true` | `false` with fixed buffers | Spaces new data using the measured RTT and congestion window. Auto-tuning always enables pacing. |
 | TCP window auto-tuning | `NetStackConfig::tcp_auto_tune = Some(TcpAutoTune::new(shared_budget)?)` | `None` | Rings allocate at start and grow on demand within the shared budget and optional stack cap. Use `tcp_buffer_bytes` to observe ring memory. |
 | TCP RTO bounds | `NetStackConfig::tcp_min_rto` / `tcp_initial_rto = Duration`, whole milliseconds clamped to `1 ms ..= 60 s` | 1 s each (smoltcp's) | none: two setter calls per socket created |
+| TCP peer timeout | `NetStackConfig::tcp_peer_timeout = Some(duration)`, clamped to 2 minutes..=1 year, or `None` | 5 minutes, a probe after each quiet minute | a probe and its ACK per fifth of the timeout on a quiet connection |
+| TCP idle timeout | `NetStackConfig::tcp_idle_timeout = Some(duration)`, clamped to 1 ms..=1 year | `None`: a quiet connection of a live peer stays | one compare per bridge pass |
+| TCP connect timeout | `NetStackConfig::tcp_connect_timeout = duration`, clamped to 1 ms..=1 year | 20 s | none |
 | Oversize IPv4 UDP sends | `NetStackConfig::udp_allow_fragmentation = true`, with `EngineBuilder::fragmenter` on the stack's engine | off: a packet above the MTU fails with `InvalidInput` | one length comparison per send |
 | TCP abort | `TcpConnection::abort` instead of dropping the connection | drop closes with a FIN | one state compare under the connection's lock and two empty-`Vec` takes per driver turn |
 | Fragment discard | `NetStackHandle::discard_fragments(src, dst, protocol, id)` when a flow's admission is revoked; needs `NetStackConfig::reassembly` | not called | none without reassembly; with it one atomic load per ingress packet while nothing is discarded, no lock |
@@ -879,7 +908,10 @@ revoked flow) and `BrokenPipe` (the stack stopped).
   defaults to 256.
 - One driver turn routes up to 256 ingress packets.
 - TCP socket buffers: 512 IPv4-sized segments by default, clamped to `mtu - 40 ..= 65535 << 14`.
-- Idle TCP connections are reset after 5 minutes.
+- Quiet TCP connections: reset once the peer sent nothing for `tcp_peer_timeout` (5 minutes
+  by default), and without application bytes for `tcp_idle_timeout` when set. A dropped
+  connection without progress is reset after 5 minutes, and a closed one keeps unread bytes
+  in its socket for at most 5 minutes after the last byte moved.
 - Reassembly and the fragment memories: `ReassemblyConfig` (64 datagrams, 30 s, 65 535 bytes
   by default).
 - Pending table of `Admission::Decide`: `max_pending` entries (0 is taken as 1), each held

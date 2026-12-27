@@ -20,7 +20,7 @@ use crate::tcp::{Mark, Progress, Shared, TcpConnection};
 use super::connections::Conn;
 use super::listeners::tcp_listener_ready_for_promotion;
 use super::wire::endpoint_to_socket_addr;
-use super::{CONNECT_TIMEOUT, Driver, Inbound};
+use super::{Driver, Inbound};
 
 /// A `connect_tcp` waiting for its handshake.
 pub(super) struct Connecting {
@@ -63,10 +63,10 @@ impl Driver {
                 .inbound
                 .remove(&handle)
                 .map_or((0, None), |inbound| (inbound.start, inbound.flow));
-            // The handshake timeout of the listener socket.
+            // In place of the handshake timeout of the listener socket.
             self.sockets
                 .get_mut::<tcp::Socket<'_>>(handle)
-                .set_timeout(None);
+                .set_timeout(self.settings.tcp_peer_timeout);
             let connection = self.adopt(handle, now, start, lifetime);
             tracing::debug!(
                 target: "netstack",
@@ -141,7 +141,7 @@ impl Driver {
             let socket = self.sockets.get_mut::<tcp::Socket<'_>>(handle);
             match socket.state() {
                 tcp::State::Established | tcp::State::CloseWait => {
-                    socket.set_timeout(None);
+                    socket.set_timeout(self.settings.tcp_peer_timeout);
                     // A caller that gave up drops the connection, which closes it.
                     let _ = reply.send(Ok(self.adopt(handle, now, start, flow)));
                 }
@@ -154,7 +154,7 @@ impl Driver {
                         flow.set_end(self.position());
                     }
                     self.sockets.remove(handle);
-                    let error = if now >= started + CONNECT_TIMEOUT {
+                    let error = if now >= started + self.settings.tcp_connect_timeout {
                         io::Error::new(io::ErrorKind::TimedOut, "TCP handshake timed out")
                     } else {
                         io::Error::new(io::ErrorKind::ConnectionRefused, "TCP handshake reset")
@@ -231,6 +231,8 @@ impl Driver {
                 low_recv_usage: None,
                 terminal,
                 local_closed: false,
+                peer_closed: false,
+                dropped: false,
                 last_activity_at: now,
                 flow: Arc::clone(&flow),
             },
