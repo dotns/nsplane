@@ -3,6 +3,7 @@
 //! admission, token wrap and capacity. These test the local implementation;
 //! the `parity_*` names do not establish equivalence with another implementation.
 
+mod icmp_error;
 mod quota;
 
 use std::net::Ipv4Addr;

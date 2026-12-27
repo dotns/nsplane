@@ -5,6 +5,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- nsplane-nat: `Masquerade::reverse` restores the `ICMPv6` errors about a rewritten flow
+  (Destination Unreachable, Packet Too Big, Time Exceeded, Parameter Problem): the LAN host
+  becomes the destination, and the quoted packet gets back its source address, port or Echo
+  identifier and checksum. They passed unchanged to the rewritten source before, so a refused
+  UDP datagram timed out and path MTU discovery did not work. The route and the error's
+  checksum are checked as for a reply (`route_changed`, `bad_checksum`), restored errors count
+  in `MasqueradeStats::reversed`, and an error does not refresh its flow.
+
 ## [0.25.1] - 2026-12-19
 
 Key material that 0.25.0 stopped wiping is wiped again, and the handshake hashes wipe more
