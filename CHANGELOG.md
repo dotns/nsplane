@@ -5,6 +5,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- nsplane-noise: two peers whose handshake initiations cross no longer replace their own
+  open initiation when a local packet follows the answer to the other's. Each refused the
+  response to the replaced one, and a pair could repeat that without ever getting a session,
+  at up to 75 initiations a second. The packet now waits for the response. An initiation
+  whose response is lost after a crossing is retried by the timer (5 s plus jitter), and the
+  attempt ends after `REKEY_ATTEMPT_TIME` (90 s) like any other.
+
 ## [0.25.1] - 2026-12-19
 
 Key material that 0.25.0 stopped wiping is wiped again, and the handshake hashes wipe more

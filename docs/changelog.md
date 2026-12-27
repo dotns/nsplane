@@ -1129,3 +1129,9 @@ HMAC-BLAKE2s is computed in the crate with wiped key pads.
   an upgrade, and assert `ZeroizeOnDrop` at compile time where a type offers it.
 - `hmac::SimpleHmac` keeps the padded key and has no wiping of its own; its `zeroize`
   feature only reaches the digest.
+
+## 2026-12-27 [progress]
+
+`20261227-1931-crossing-initiations`: a handshake attempt stays open when the peer's crossing
+initiation is answered, until either handshake completes. Local packets no longer replace
+the open initiation, and the retry timer and `REKEY_ATTEMPT_TIME` cover it.
