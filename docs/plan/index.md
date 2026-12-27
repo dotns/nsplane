@@ -108,3 +108,4 @@ Each plan is a single line linking to its detail file. All detailed information 
 
 - [x] [**20261227-1931-crossing-initiations Keep the open initiation when handshakes cross**](20261227-1931-crossing-initiations.md) `2026-12-27`
 - [x] [**20261227-1938-tcp-peer-timeout Keep idle TCP connections whose peer answers**](20261227-1938-tcp-peer-timeout.md) `2026-12-27`
+- [x] [**20261227-2018-answered-session-slot Keep answered sessions out of the sending slot**](20261227-2018-answered-session-slot.md) `2026-12-27`

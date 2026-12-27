@@ -1150,3 +1150,8 @@ bytes, and `tcp_connect_timeout` replaces the 20 s constant.
   from the peer's FIN or the reader gets `Ok(0)` for a lost peer.
 - `set_keep_alive` on an idle established socket probes at once; set it when the socket is
   created.
+
+## 2026-12-27 [progress]
+
+`20261227-2018-answered-session-slot`: the session of an answered initiation skips the ring slot of the
+current session, so it neither sends before its confirmation nor replaces a working session.

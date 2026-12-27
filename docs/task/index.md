@@ -206,3 +206,4 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261227-1929-masquerade-icmpv6-errors Masquerade restores the ICMPv6 errors of a rewritten flow**](20261227-1929-masquerade-icmpv6-errors.md) `P3`
 - [x] [**20261227-1931-crossing-initiations Keep the open initiation when handshakes cross**](20261227-1931-crossing-initiations.md) `P1`
 - [x] [**20261227-1938-tcp-peer-timeout Keep idle TCP connections whose peer answers**](20261227-1938-tcp-peer-timeout.md) `P1`
+- [x] [**20261227-2018-answered-session-slot Keep answered sessions out of the sending slot**](20261227-2018-answered-session-slot.md) `P3`

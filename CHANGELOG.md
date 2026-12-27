@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at up to 75 initiations a second. The packet now waits for the response. An initiation
   whose response is lost after a crossing is retried by the timer (5 s plus jitter), and the
   attempt ends after `REKEY_ATTEMPT_TIME` (90 s) like any other.
+- nsplane-noise: a responder no longer sends on a session before the initiator confirmed it.
+  One answered initiation in eight put its session in the place of the current one: a new
+  tunnel sent on it at once, and a responder whose responses were lost eight times in a row
+  replaced a working session with one the peer did not have. The current session now stays
+  until the initiator's first transport message on the new one.
 
 ## [0.25.1] - 2026-12-19
 
