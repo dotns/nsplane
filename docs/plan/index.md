@@ -107,3 +107,5 @@ Each plan is a single line linking to its detail file. All detailed information 
 - [x] [**20261209-0801-outbound-tcp-retirement Exact close and retirement of outbound TCP gate flows**](20261209-0801-outbound-tcp-retirement.md) `2026-12-09`
 
 - [x] [**20261227-1931-crossing-initiations Keep the open initiation when handshakes cross**](20261227-1931-crossing-initiations.md) `2026-12-27`
+
+- [x] [**20261227-2018-answered-session-slot Keep answered sessions out of the sending slot**](20261227-2018-answered-session-slot.md) `2026-12-27`

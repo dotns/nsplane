@@ -204,3 +204,5 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261217-1000-crypto-deps-curve25519-5 Move to curve25519-dalek 5 and the current RustCrypto line**](20261217-1000-crypto-deps-curve25519-5.md) `P2`
 
 - [x] [**20261227-1931-crossing-initiations Keep the open initiation when handshakes cross**](20261227-1931-crossing-initiations.md) `P1`
+
+- [x] [**20261227-2018-answered-session-slot Keep answered sessions out of the sending slot**](20261227-2018-answered-session-slot.md) `P3`

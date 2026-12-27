@@ -676,16 +676,18 @@ impl Tunn {
             remote_idx = p.sender_idx
         );
 
-        let (packet, session) = match self
-            .handshake
-            .receive_handshake_initialization(p, dst, allow)
-        {
-            Ok(Some(response)) => response,
-            Ok(None) => return TunnResult::Done,
-            Err(error) => return TunnResult::Err(error),
-        };
+        let (packet, session) =
+            match self
+                .handshake
+                .receive_handshake_initialization(p, self.current, dst, allow)
+            {
+                Ok(Some(response)) => response,
+                Ok(None) => return TunnResult::Done,
+                Err(error) => return TunnResult::Err(error),
+            };
 
-        // Store new session in ring buffer
+        // Store new session in ring buffer. Its index is never in the slot of the current
+        // session: nothing is sent on it before the initiator confirms it.
         let index = session.local_index();
         self.sessions[index % N_SESSIONS] = Some(session);
 
@@ -1546,6 +1548,109 @@ mod tests {
         assert!(is_handshake_init(&a.encapsulate(&packet, &mut dst)));
     }
 
+    /// Two tunnels whose indices start at 0, as in a core.
+    fn create_two_tuns_from_index_zero() -> (Tunn, Tunn) {
+        let secret_a = x25519::StaticSecret::random();
+        let secret_b = x25519::StaticSecret::random();
+        let public_a = x25519::PublicKey::from(&secret_a);
+        let public_b = x25519::PublicKey::from(&secret_b);
+        (
+            Tunn::new(secret_a, public_b, None, None, 0, None),
+            Tunn::new(secret_b, public_a, None, None, 0, None),
+        )
+    }
+
+    /// Sends an initiation, also while another one is open.
+    fn force_handshake_init(tun: &mut Tunn) -> Vec<u8> {
+        let mut dst = vec![0u8; 2048];
+        let TunnResult::WriteToNetwork(init) = tun.format_handshake_initiation(&mut dst, true)
+        else {
+            panic!("expected an initiation");
+        };
+        init.to_vec()
+    }
+
+    /// Completes the handshake of `initiator` with the response `resp`; both ends then send
+    /// on the new session.
+    fn complete_handshake(initiator: &mut Tunn, responder: &mut Tunn, resp: &[u8]) {
+        let Ok(Packet::HandshakeResponse(parsed)) = Tunn::parse_incoming_packet(resp) else {
+            panic!("expected a response");
+        };
+        let index = parsed.sender_idx;
+        let keepalive = parse_handshake_resp(initiator, resp);
+        assert_ne!(responder.sending_session_index(), Some(index));
+        parse_keepalive(responder, &keepalive);
+        assert_eq!(responder.sending_session_index(), Some(index));
+        send_data(responder, initiator);
+        send_data(initiator, responder);
+    }
+
+    #[test]
+    fn an_answered_session_of_a_new_tunnel_waits_for_its_confirmation() {
+        let packet = create_ipv4_udp_packet();
+        for unanswered in 0..=8 {
+            let (mut a, mut b) = create_two_tuns_from_index_zero();
+            for _ in 0..unanswered {
+                force_handshake_init(&mut b);
+            }
+            let init = create_handshake_init(&mut a);
+            let resp = create_handshake_response(&mut b, &init);
+
+            assert!(!b.has_session(), "{unanswered} earlier initiations");
+            assert_eq!(b.sending_session_index(), None);
+            assert_eq!(b.remote_index(), None);
+            let mut buf = in_place_buffer(&packet);
+            assert!(
+                matches!(
+                    b.reserve_in_place(&mut buf, packet.len()),
+                    Reservation::Done(TunnResult::Done | TunnResult::WriteToNetwork(_))
+                ),
+                "{unanswered} earlier initiations"
+            );
+            // The packet above opened an attempt if there was none.
+            let mut dst = vec![0u8; 2048];
+            assert!(matches!(b.encapsulate(&packet, &mut dst), TunnResult::Done));
+            assert_eq!(b.packet_queue.len(), 2);
+
+            complete_handshake(&mut a, &mut b, &resp);
+        }
+    }
+
+    #[test]
+    fn answered_sessions_do_not_replace_the_sending_session() {
+        // Each start puts the sending session of the responder into another slot.
+        for earlier in 0..N_SESSIONS {
+            let (mut a, mut b) = create_two_tuns_from_index_zero();
+            for _ in 0..earlier {
+                force_handshake_init(&mut b);
+            }
+            let init = create_handshake_init(&mut a);
+            let resp = create_handshake_response(&mut b, &init);
+            complete_handshake(&mut a, &mut b, &resp);
+            let sending = b.sending_session_index();
+
+            let packet = create_ipv4_udp_packet();
+            let mut last = Vec::new();
+            for answered in 1..=9 {
+                let mut buf = in_place_buffer(&packet);
+                let Reservation::Seal(ticket) = b.reserve_in_place(&mut buf, packet.len()) else {
+                    panic!("expected a ticket");
+                };
+                let init = force_handshake_init(&mut a);
+                last = create_handshake_response(&mut b, &init);
+                assert_eq!(
+                    b.sending_session_index(),
+                    sending,
+                    "{earlier} earlier initiations, {answered} answered"
+                );
+                assert!(b.is_live(&ticket));
+                send_data(&mut b, &mut a);
+                send_data(&mut a, &mut b);
+            }
+            complete_handshake(&mut a, &mut b, &last);
+        }
+    }
+
     #[test]
     fn peer_with_a_low_order_static_key_gets_no_handshake() {
         let secret_key = x25519_dalek::StaticSecret::random();
@@ -2193,6 +2298,8 @@ mod tests {
             rekeys += 1;
             assert!(rekeys <= N_SESSIONS, "the slot was never reused");
         }
+        // The responder sends on the newest session once it is confirmed.
+        send_data(&mut my_tun, &mut their_tun);
         let mut theirs = in_place_buffer(&sent);
         let TunnResult::WriteToNetwork(datagram) =
             their_tun.encapsulate_in_place(&mut theirs, sent.len())

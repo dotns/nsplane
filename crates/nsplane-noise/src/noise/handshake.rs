@@ -5,6 +5,7 @@ use super::wire::{HANDSHAKE_INIT, HANDSHAKE_RESP, HandshakeInitMsg, HandshakeRes
 use super::{
     HANDSHAKE_INIT_SZ, HANDSHAKE_RESP_SZ, HandshakeInit, HandshakeResponse, PacketCookieReply,
 };
+use crate::noise::N_SESSIONS;
 use crate::noise::errors::WireGuardError;
 use crate::noise::session::Session;
 use crate::sleepyinstant::Instant;
@@ -606,6 +607,15 @@ impl Handshake {
         self.next_index
     }
 
+    /// The next index outside the ring slot of `current`, the session this side sends on.
+    fn inc_index_beside(&mut self, current: usize) -> u32 {
+        let index = self.inc_index();
+        if index as usize % N_SESSIONS == current % N_SESSIONS {
+            return self.inc_index();
+        }
+        index
+    }
+
     /// Sets a new private key; returns its public key.
     pub(crate) fn set_static_private(
         &mut self,
@@ -624,9 +634,12 @@ impl Handshake {
         };
     }
 
+    /// Answers an initiation. The session of the answer must not be sent on before the
+    /// initiator confirms it, so it stays out of the ring slot of the session `current`.
     pub(super) fn receive_handshake_initialization<'a>(
         &mut self,
         packet: &HandshakeInit<'_>,
+        current: usize,
         dst: &'a mut [u8],
         allow: impl FnOnce() -> bool,
     ) -> Result<Option<(&'a mut [u8], Session)>, WireGuardError> {
@@ -714,7 +727,7 @@ impl Handshake {
             },
         );
 
-        self.format_handshake_response(dst).map(Some)
+        self.format_handshake_response(current, dst).map(Some)
     }
 
     pub(super) fn receive_handshake_response(
@@ -952,6 +965,7 @@ impl Handshake {
 
     fn format_handshake_response<'a>(
         &mut self,
+        current: usize,
         dst: &'a mut [u8],
     ) -> Result<(&'a mut [u8], Session), WireGuardError> {
         if dst.len() < HANDSHAKE_RESP_SZ {
@@ -984,7 +998,7 @@ impl Handshake {
 
         // responder.ephemeral_private = DH_GENERATE()
         let ephemeral_private = x25519::ReusableSecret::random();
-        let local_index = self.inc_index();
+        let local_index = self.inc_index_beside(current);
         // msg.message_type = 2
         // msg.reserved_zero = { 0, 0, 0 }
         *message_type = HANDSHAKE_RESP.into();
@@ -1215,7 +1229,7 @@ mod tests {
             ));
             let mut dst = [0u8; HANDSHAKE_RESP_SZ];
             assert!(matches!(
-                responder.receive_handshake_initialization(&forged.packet(), &mut dst, || true),
+                responder.receive_handshake_initialization(&forged.packet(), 0, &mut dst, || true),
                 Err(WireGuardError::InvalidPacket)
             ));
             assert!(!responder.is_in_progress());
@@ -1305,7 +1319,7 @@ mod tests {
             );
             let mut dst = [0u8; HANDSHAKE_RESP_SZ];
             assert!(matches!(
-                handshake.receive_handshake_initialization(&forged.packet(), &mut dst, || true),
+                handshake.receive_handshake_initialization(&forged.packet(), 0, &mut dst, || true),
                 Err(WireGuardError::WrongKey)
             ));
             assert!(!handshake.is_in_progress());

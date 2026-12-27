@@ -32,6 +32,10 @@ I/O. `nsplane-core` builds the engine on it; an application can use it alone wit
     Answering an initiation of the peer does not end this side's own attempt: until either
     handshake completes, packets are queued without starting another one, and the
     initiation is retried after `REKEY_TIMEOUT` (5 s) plus up to 333 ms of jitter.
+  - The session of an answered initiation sends nothing before the initiator's first
+    transport message on it. Until then the tunnel keeps sending on its current session, or
+    queues packets if it has none. The ring holds 8 sessions by index modulo 8, and an
+    answered session skips the index that would replace the current one.
 - `Tunn::stats` returns the time since the last handshake, the data bytes sent and received,
   the estimated packet loss and the round-trip time of the last handshake this side initiated.
   It computes all of them, the loss estimate under the receive locks of every session;

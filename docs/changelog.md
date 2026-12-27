@@ -1135,3 +1135,8 @@ HMAC-BLAKE2s is computed in the crate with wiped key pads.
 `20261227-1931-crossing-initiations`: a handshake attempt stays open when the peer's crossing
 initiation is answered, until either handshake completes. Local packets no longer replace
 the open initiation, and the retry timer and `REKEY_ATTEMPT_TIME` cover it.
+
+## 2026-12-27 [progress]
+
+`20261227-2018-answered-session-slot`: the session of an answered initiation skips the ring slot of the
+current session, so it neither sends before its confirmation nor replaces a working session.
