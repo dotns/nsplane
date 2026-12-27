@@ -5,6 +5,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- nsplane-netstack: `NetStackConfig::tcp_peer_timeout` (default 5 minutes, `None` turns it
+  off) resets a TCP connection whose peer sends nothing for that long. The stack sends
+  keep-alive probes on a quiet connection, so a live peer keeps it open.
+- nsplane-netstack: `NetStackConfig::tcp_idle_timeout` (default `None`) resets a TCP
+  connection without application bytes for that long, whether or not its peer answers.
+- nsplane-netstack: `NetStackConfig::tcp_connect_timeout` (default 20 s, the former
+  constant) bounds the handshake of `connect_tcp`.
+
+### Changed
+
+- nsplane-netstack: a TCP connection without application bytes is no longer reset after 5
+  minutes while its peer answers. This includes a peer that keeps its window closed. The
+  stack now sends one keep-alive probe a minute on a quiet connection. Quiet connections of
+  live peers are therefore not bounded in time by default: a gateway that relied on the
+  former limit sets `tcp_idle_timeout = Some(Duration::from_secs(300))`.
+- nsplane-netstack: the 5 minute limit of a dropped connection whose peer does not finish
+  the close counts from the drop, so dropping a connection after a long quiet time sends a
+  FIN and not an RST.
+
 ## [0.25.1] - 2026-12-19
 
 Key material that 0.25.0 stopped wiping is wiped again, and the handshake hashes wipe more

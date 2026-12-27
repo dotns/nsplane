@@ -68,10 +68,10 @@ const MAX_POLL_DELAY: Duration = Duration::from_millis(50);
 /// nothing signalled, and as the bound on what a signal the dirty tracking missed could
 /// cost. In between, a turn bridges the signalled connections only.
 const FULL_PASS_INTERVAL: Duration = MAX_POLL_DELAY;
-/// Maximum interval without application payload in either direction of a connection.
-const TCP_IDLE_TIMEOUT: SmolDuration = SmolDuration::from_secs(5 * 60);
-/// How long `connect_tcp` waits for the handshake.
-const CONNECT_TIMEOUT: SmolDuration = SmolDuration::from_secs(20);
+/// How long the stack keeps a connection that waits for nothing it can expect: one the
+/// application dropped, without a byte moving, and a closed one whose received bytes the
+/// application does not read.
+const LINGER_TIMEOUT: SmolDuration = SmolDuration::from_secs(5 * 60);
 /// How long an inbound handshake may go without a segment from the peer before its socket
 /// is reset and returns to the listener pool. A peer that sent a SYN and went away would
 /// hold the socket for good otherwise: smoltcp retransmits the SYN-ACK without an end.
@@ -262,6 +262,7 @@ impl Driver {
             tx_buffer: self.settings.tcp_tx_buffer(),
             rto: self.settings.tcp_rto,
             send_pacing: self.settings.tcp_send_pacing,
+            peer_timeout: self.settings.tcp_peer_timeout,
         };
         let refused = prepare_tcp_listeners(
             &demand,

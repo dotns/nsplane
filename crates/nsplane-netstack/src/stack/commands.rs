@@ -20,7 +20,7 @@ use crate::udp::UdpSocket;
 use super::accept::Connecting;
 use super::handle::Command;
 use super::listeners::new_tcp_socket;
-use super::{COMMAND_CAPACITY, CONNECT_TIMEOUT, Driver, EPHEMERAL_START};
+use super::{COMMAND_CAPACITY, Driver, EPHEMERAL_START};
 
 impl Driver {
     /// Handles queued requests from handles.
@@ -130,9 +130,10 @@ impl Driver {
             .map(|tuning| tuning.max);
         let rto = self.settings.tcp_rto;
         let send_pacing = self.settings.tcp_send_pacing;
+        let peer_timeout = self.settings.tcp_peer_timeout;
         let handle = self.sockets.try_add_tcp(rx + tx, || {
-            let mut socket = new_tcp_socket(rx, tx, rto, window_max, send_pacing);
-            socket.set_timeout(Some(CONNECT_TIMEOUT));
+            let mut socket = new_tcp_socket(rx, tx, rto, window_max, send_pacing, peer_timeout);
+            socket.set_timeout(Some(self.settings.tcp_connect_timeout));
             socket
                 .connect(
                     self.iface.context(),

@@ -1,6 +1,6 @@
 # nstun - Plan Index
 
-> Updated: 2026-12-09
+> Updated: 2026-12-27
 
 ## Usage
 
@@ -105,3 +105,5 @@ Each plan is a single line linking to its detail file. All detailed information 
 - [x] [**20261208-1338-tcp-pacing-review Preserve paced send fairness and RTT freshness**](20261208-1338-tcp-pacing-review.md) `2026-12-08`
 
 - [x] [**20261209-0801-outbound-tcp-retirement Exact close and retirement of outbound TCP gate flows**](20261209-0801-outbound-tcp-retirement.md) `2026-12-09`
+
+- [x] [**20261227-1938-tcp-peer-timeout Keep idle TCP connections whose peer answers**](20261227-1938-tcp-peer-timeout.md) `2026-12-27`

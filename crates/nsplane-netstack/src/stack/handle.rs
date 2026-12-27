@@ -129,7 +129,9 @@ impl NetStackHandle {
     /// The local end is the stack's address of `remote`'s family and an ephemeral port.
     /// Fails with [`io::ErrorKind::AddrNotAvailable`] if the stack has no address of that
     /// family, [`io::ErrorKind::ConnectionRefused`] if the peer resets the handshake,
-    /// [`io::ErrorKind::TimedOut`] if it does not answer within 20 seconds and
+    /// [`io::ErrorKind::TimedOut`] if it does not answer within
+    /// [`NetStackConfig::tcp_connect_timeout`](crate::NetStackConfig::tcp_connect_timeout)
+    /// (20 seconds by default) and
     /// [`io::ErrorKind::BrokenPipe`] once the stack stopped.
     pub async fn connect_tcp(&self, remote: SocketAddr) -> io::Result<TcpConnection> {
         self.connect(remote, None, None).await

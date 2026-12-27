@@ -534,6 +534,11 @@ async fn clients(stack: &NetStackHandle) -> anyhow::Result<()> {
 释放 socket，`terminated()` 等待该释放完成；`UdpFlow::reply_handle()` 返回可克隆的 `UdpReply` 发送端；
 `NetStackHandle::stats()` 返回丢包计数；`NetStackConfig::reassembly` 开启 IP 分片重组。
 
+只要对端仍应答协议栈的 keep-alive 探测，静默的 TCP 连接就保持打开；对端超过
+`NetStackConfig::tcp_peer_timeout`（默认 5 分钟）没有发来任何报文时，连接被重置。需要限制存活对端的
+静默连接的网关可设置 `NetStackConfig::tcp_idle_timeout`，它只统计应用数据。
+`NetStackConfig::tcp_connect_timeout`（默认 20 秒）限制 `connect_tcp` 的握手时间。
+
 ### 撤销单个 flow
 
 在多个 flow 共享的栈上，`FlowControl` 可以立即结束某一个 flow，并报告其资源是否已释放。它独立于数据
