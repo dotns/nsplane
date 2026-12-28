@@ -1160,3 +1160,18 @@ current session, so it neither sends before its confirmation nor replaces a work
 
 `20261227-1900-mtu-step-recovery`: smoltcp fork tag `v0.14.0-nsplane.17`. Losses among the data
 resent for a new path MTU start selective recovery instead of one probe for each hole.
+
+## 2026-12-28 [release]
+
+Released 0.26.0: quiet netstack TCP connections stay open while their peer answers
+(`tcp_peer_timeout`, `tcp_idle_timeout`, `tcp_connect_timeout`), crossing handshakes and
+answered sessions in nsplane-noise, ICMPv6 errors in `Masquerade`, smoltcp fork tag
+`v0.14.0-nsplane.17`, and `nsplane-tun` on `windows-sys` 0.101.
+
+## 2026-12-28 [pitfall]
+
+- `just check` does not compile for Windows. 0.25.0 and 0.25.1 were released with a
+  `nsplane-tun` that does not build there; run `just cross` and `just test-windows` after
+  every dependency update and before every release.
+- A test that asserts silence on a revoked TCP tuple must allow the stateless RST: the peer
+  is not told of a revoke, and its next segment gets one.

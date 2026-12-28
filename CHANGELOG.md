@@ -5,6 +5,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-28
+
+A quiet netstack TCP connection now stays open while its peer answers, two peers whose
+handshakes cross no longer keep replacing each other's initiations without getting a
+session, `Masquerade` restores ICMPv6 errors, and `nsplane-tun` compiles for Windows again.
+
+**Behavior change for users of nsplane-netstack.** Up to 0.25.1 every TCP connection without
+application bytes was reset after 5 minutes, also when its peer was alive. By default now:
+
+- a quiet connection sends one keep-alive probe a minute, which a live peer answers with an
+  ACK, and it stays open for as long as the peer answers;
+- it is reset once the peer sent nothing for 5 minutes; reads then fail with `TimedOut`.
+
+| `NetStackConfig` field | Default | Meaning |
+|---|---|---|
+| `tcp_peer_timeout` | `Some(5 min)` | reset when the peer sends nothing for that long; `None` sends no probes and never resets for this reason |
+| `tcp_idle_timeout` | `None` | the former rule: reset without application bytes for that long, whether or not the peer answers |
+| `tcp_connect_timeout` | 20 s | how long `connect_tcp` waits for the handshake, a constant before |
+
+To keep the former limit:
+
+```rust
+config.tcp_idle_timeout = Some(Duration::from_secs(300));
+```
+
 ### Added
 
 - nsplane-nat: `Masquerade::reverse` restores the `ICMPv6` errors about a rewritten flow
@@ -51,9 +76,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   among them was repaired one segment for each probe timeout. Towards a peer that offers
   SACK such a loss now starts selective recovery after one smoothed RTT; without SACK it is
   still repaired by probes (smoltcp fork tag `v0.14.0-nsplane.17`).
-- nsplane-tun: the crate compiles for Windows with `wintun-bindings` 0.7.41 again. That
-  release moved to `windows-sys` 0.101, whose `NET_LUID_LH` is another type than that of
-  0.61; `nsplane-tun` now uses 0.101 too and requires `wintun-bindings` 0.7.41.
+- nsplane-tun: the crate compiles for Windows with `wintun-bindings` 0.7.41, which 0.25.0 and
+  0.25.1 lock and do not compile with. That release moved to `windows-sys` 0.101, whose
+  `NET_LUID_LH` is another type than that of 0.61; `nsplane-tun` now uses 0.101 too and
+  requires `wintun-bindings` 0.7.41.
 
 ## [0.25.1] - 2026-12-19
 
