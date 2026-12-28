@@ -94,8 +94,8 @@ nsplane is consumed from git. Pin a tag or a commit so builds are reproducible:
 
 ```toml
 [dependencies]
-nsplane = { git = "https://github.com/dotns/nsplane", tag = "v0.25.1" }
-nsplane-tun = { git = "https://github.com/dotns/nsplane", tag = "v0.25.1" }
+nsplane = { git = "https://github.com/dotns/nsplane", tag = "v0.26.0" }
+nsplane-tun = { git = "https://github.com/dotns/nsplane", tag = "v0.26.0" }
 # as needed:
 # nsplane-netstack, nsplane-uapi, nsplane-acl, nsplane-nat, nsplane-wss, nsplane-core,
 # nsplane-ether, nsplane-dns
@@ -563,6 +563,12 @@ Also: `connect_tcp_from` / `connect_udp_from` choose the local address; `TcpConn
 sends an RST and releases the socket at once, and `terminated()` waits for that release;
 `UdpFlow::reply_handle()` gives cloneable `UdpReply` senders; `NetStackHandle::stats()`
 returns drop counters; `NetStackConfig::reassembly` enables IP fragment reassembly.
+
+A quiet TCP connection stays open while its peer answers the stack's keep-alive probes, and is
+reset once the peer sent nothing for `NetStackConfig::tcp_peer_timeout` (5 minutes by
+default). A gateway that must bound quiet connections of live peers sets
+`NetStackConfig::tcp_idle_timeout`, which counts application bytes only.
+`NetStackConfig::tcp_connect_timeout` (20 s by default) bounds the handshake of `connect_tcp`.
 
 ### Revoking one flow
 

@@ -676,16 +676,18 @@ impl Tunn {
             remote_idx = p.sender_idx
         );
 
-        let (packet, session) = match self
-            .handshake
-            .receive_handshake_initialization(p, dst, allow)
-        {
-            Ok(Some(response)) => response,
-            Ok(None) => return TunnResult::Done,
-            Err(error) => return TunnResult::Err(error),
-        };
+        let (packet, session) =
+            match self
+                .handshake
+                .receive_handshake_initialization(p, self.current, dst, allow)
+            {
+                Ok(Some(response)) => response,
+                Ok(None) => return TunnResult::Done,
+                Err(error) => return TunnResult::Err(error),
+            };
 
-        // Store new session in ring buffer
+        // Store new session in ring buffer. Its index is never in the slot of the current
+        // session: nothing is sent on it before the initiator confirms it.
         let index = session.local_index();
         self.sessions[index % N_SESSIONS] = Some(session);
 
@@ -802,13 +804,15 @@ impl Tunn {
     }
 
     /// Formats a new handshake initiation message and store it in dst. If `force_resend` is true will send
-    /// a new handshake, even if a handshake is already in progress (for example when a handshake times out)
+    /// a new handshake, even if a handshake is already in progress (for example when a handshake times out).
+    /// An initiation of ours stays in progress when one of the peer's is answered, until either
+    /// handshake completes.
     pub fn format_handshake_initiation<'a>(
         &mut self,
         dst: &'a mut [u8],
         force_resend: bool,
     ) -> TunnResult<'a> {
-        if self.handshake.is_in_progress() && !force_resend {
+        if !force_resend && (self.handshake.is_in_progress() || self.awaits_response()) {
             return TunnResult::Done;
         }
 
@@ -817,7 +821,7 @@ impl Tunn {
             self.timers.expiry_cause = None;
         }
 
-        let starting_new_handshake = !self.handshake.is_in_progress();
+        let starting_new_handshake = !(self.handshake.is_in_progress() || self.awaits_response());
 
         match self.handshake.format_handshake_initiation(dst) {
             Ok(packet) => {
@@ -826,6 +830,7 @@ impl Tunn {
                 if starting_new_handshake {
                     self.timer_tick(TimerName::TimeLastHandshakeStarted);
                 }
+                self.timers.handshake_attempt_open = true;
                 self.timers.new_handshake_jitter();
                 self.timers.handshake_init_sent = self.timers[TimerName::TimeCurrent];
                 self.timer_tick(TimerName::TimeLastPacketSent);
@@ -1409,6 +1414,241 @@ mod tests {
         let packet = create_ipv4_udp_packet();
         assert!(is_handshake_init(&my_tun.encapsulate(&packet, &mut dst)));
         assert_eq!(my_tun.packet_queue.len(), 1);
+    }
+
+    /// Two tunnels that each sent one initiation nobody answered, then one that crossed the
+    /// other's and was answered, and got a local packet after the answer. Returns them with
+    /// the response each one sent.
+    fn crossed_initiations(now: Instant) -> ((Tunn, Vec<u8>), (Tunn, Vec<u8>)) {
+        let secret_a = x25519::StaticSecret::random();
+        let secret_b = x25519::StaticSecret::random();
+        let public_a = x25519::PublicKey::from(&secret_a);
+        let public_b = x25519::PublicKey::from(&secret_b);
+        // The indices start at 0, as in a core: the sessions answered with take odd slots,
+        // never the slot of the current session.
+        let mut tun_a = Tunn::new(secret_a, public_b, None, None, 0, None);
+        let mut tun_b = Tunn::new(secret_b, public_a, None, None, 0, None);
+        advance(
+            &mut now.clone(),
+            Duration::ZERO,
+            &mut [&mut tun_a, &mut tun_b],
+        );
+
+        let mut dst = vec![0u8; 2048];
+        let [init_a, init_b] = [&mut tun_a, &mut tun_b].map(|tun| {
+            create_handshake_init(tun);
+            let TunnResult::WriteToNetwork(init) = tun.format_handshake_initiation(&mut dst, true)
+            else {
+                panic!("expected an initiation");
+            };
+            init.to_vec()
+        });
+        let resp_a = create_handshake_response(&mut tun_a, &init_b);
+        let resp_b = create_handshake_response(&mut tun_b, &init_a);
+
+        let packet = create_ipv4_udp_packet();
+        for tun in [&mut tun_a, &mut tun_b] {
+            // The packets wait for the response to the open initiation.
+            assert!(matches!(
+                tun.encapsulate(&packet, &mut dst),
+                TunnResult::Done
+            ));
+            let mut buf = in_place_buffer(&packet);
+            assert!(matches!(
+                tun.reserve_in_place(&mut buf, packet.len()),
+                Reservation::Done(TunnResult::Done)
+            ));
+            assert_eq!(tun.packet_queue.len(), 2);
+        }
+        ((tun_a, resp_a), (tun_b, resp_b))
+    }
+
+    #[test]
+    fn crossed_initiations_with_a_local_packet_after_the_answer_connect() {
+        let now = Instant::now();
+        let ((mut a, resp_a), (mut b, resp_b)) = crossed_initiations(now);
+
+        let keepalive_a = parse_handshake_resp(&mut a, &resp_b);
+        let keepalive_b = parse_handshake_resp(&mut b, &resp_a);
+        parse_keepalive(&mut a, &keepalive_b);
+        parse_keepalive(&mut b, &keepalive_a);
+        for tun in [&mut a, &mut b] {
+            assert!(tun.has_session());
+            let mut dst = vec![0u8; 2048];
+            for _ in 0..2 {
+                let TunnResult::WriteToNetwork(sent) = tun.send_queued_packet(&mut dst).0 else {
+                    panic!("expected the queued packet");
+                };
+                assert!(matches!(
+                    Tunn::parse_incoming_packet(sent),
+                    Ok(Packet::PacketData(_))
+                ));
+            }
+        }
+        // The attempt is over: no retry follows.
+        let mut later = now;
+        advance(
+            &mut later,
+            REKEY_TIMEOUT + Duration::from_secs(4),
+            &mut [&mut a, &mut b],
+        );
+    }
+
+    #[test]
+    fn crossed_initiations_with_lost_responses_connect_by_the_retry_timer() {
+        let now = Instant::now();
+        let ((mut a, _), (mut b, _)) = crossed_initiations(now);
+        let mut dst = vec![0u8; 2048];
+        advance(
+            &mut now.clone(),
+            REKEY_TIMEOUT.saturating_sub(Duration::from_millis(1)),
+            &mut [&mut a, &mut b],
+        );
+        let TunnResult::WriteToNetwork(init) =
+            a.update_timers_at(now + REKEY_TIMEOUT + Duration::from_millis(334), &mut dst)
+        else {
+            panic!("expected a retry");
+        };
+        let init = init.to_vec();
+        let resp = create_handshake_response(&mut b, &init);
+        let keepalive = parse_handshake_resp(&mut a, &resp);
+        parse_keepalive(&mut b, &keepalive);
+        assert!(a.has_session());
+        assert!(b.has_session());
+        // The confirmed session ends the attempt of the responder too.
+        advance(
+            &mut now.clone(),
+            REKEY_TIMEOUT + Duration::from_secs(4),
+            &mut [&mut b],
+        );
+    }
+
+    #[test]
+    fn an_attempt_whose_responses_are_all_lost_ends_after_the_attempt_time() {
+        let now = Instant::now();
+        let ((mut a, _), (mut b, _)) = crossed_initiations(now);
+        let mut dst = vec![0u8; 2048];
+        // The peer's retries arrive and are answered, the answers are lost.
+        for tick in 1..360 {
+            let at = now + Duration::from_millis(250) * tick;
+            assert!(!matches!(
+                a.update_timers_at(at, &mut dst),
+                TunnResult::Err(_)
+            ));
+            if let TunnResult::WriteToNetwork(init) = b.update_timers_at(at, &mut dst) {
+                let init = init.to_vec();
+                create_handshake_response(&mut a, &init);
+            }
+        }
+        expect_expiry(&mut a, now + REKEY_ATTEMPT_TIME);
+        assert_eq!(a.expiry_cause(), Some(ExpiryCause::HandshakeTimeout));
+
+        // A packet starts a new attempt.
+        let packet = create_ipv4_udp_packet();
+        assert!(is_handshake_init(&a.encapsulate(&packet, &mut dst)));
+    }
+
+    /// Two tunnels whose indices start at 0, as in a core.
+    fn create_two_tuns_from_index_zero() -> (Tunn, Tunn) {
+        let secret_a = x25519::StaticSecret::random();
+        let secret_b = x25519::StaticSecret::random();
+        let public_a = x25519::PublicKey::from(&secret_a);
+        let public_b = x25519::PublicKey::from(&secret_b);
+        (
+            Tunn::new(secret_a, public_b, None, None, 0, None),
+            Tunn::new(secret_b, public_a, None, None, 0, None),
+        )
+    }
+
+    /// Sends an initiation, also while another one is open.
+    fn force_handshake_init(tun: &mut Tunn) -> Vec<u8> {
+        let mut dst = vec![0u8; 2048];
+        let TunnResult::WriteToNetwork(init) = tun.format_handshake_initiation(&mut dst, true)
+        else {
+            panic!("expected an initiation");
+        };
+        init.to_vec()
+    }
+
+    /// Completes the handshake of `initiator` with the response `resp`; both ends then send
+    /// on the new session.
+    fn complete_handshake(initiator: &mut Tunn, responder: &mut Tunn, resp: &[u8]) {
+        let Ok(Packet::HandshakeResponse(parsed)) = Tunn::parse_incoming_packet(resp) else {
+            panic!("expected a response");
+        };
+        let index = parsed.sender_idx;
+        let keepalive = parse_handshake_resp(initiator, resp);
+        assert_ne!(responder.sending_session_index(), Some(index));
+        parse_keepalive(responder, &keepalive);
+        assert_eq!(responder.sending_session_index(), Some(index));
+        send_data(responder, initiator);
+        send_data(initiator, responder);
+    }
+
+    #[test]
+    fn an_answered_session_of_a_new_tunnel_waits_for_its_confirmation() {
+        let packet = create_ipv4_udp_packet();
+        for unanswered in 0..=8 {
+            let (mut a, mut b) = create_two_tuns_from_index_zero();
+            for _ in 0..unanswered {
+                force_handshake_init(&mut b);
+            }
+            let init = create_handshake_init(&mut a);
+            let resp = create_handshake_response(&mut b, &init);
+
+            assert!(!b.has_session(), "{unanswered} earlier initiations");
+            assert_eq!(b.sending_session_index(), None);
+            assert_eq!(b.remote_index(), None);
+            let mut buf = in_place_buffer(&packet);
+            assert!(
+                matches!(
+                    b.reserve_in_place(&mut buf, packet.len()),
+                    Reservation::Done(TunnResult::Done | TunnResult::WriteToNetwork(_))
+                ),
+                "{unanswered} earlier initiations"
+            );
+            // The packet above opened an attempt if there was none.
+            let mut dst = vec![0u8; 2048];
+            assert!(matches!(b.encapsulate(&packet, &mut dst), TunnResult::Done));
+            assert_eq!(b.packet_queue.len(), 2);
+
+            complete_handshake(&mut a, &mut b, &resp);
+        }
+    }
+
+    #[test]
+    fn answered_sessions_do_not_replace_the_sending_session() {
+        // Each start puts the sending session of the responder into another slot.
+        for earlier in 0..N_SESSIONS {
+            let (mut a, mut b) = create_two_tuns_from_index_zero();
+            for _ in 0..earlier {
+                force_handshake_init(&mut b);
+            }
+            let init = create_handshake_init(&mut a);
+            let resp = create_handshake_response(&mut b, &init);
+            complete_handshake(&mut a, &mut b, &resp);
+            let sending = b.sending_session_index();
+
+            let packet = create_ipv4_udp_packet();
+            let mut last = Vec::new();
+            for answered in 1..=9 {
+                let mut buf = in_place_buffer(&packet);
+                let Reservation::Seal(ticket) = b.reserve_in_place(&mut buf, packet.len()) else {
+                    panic!("expected a ticket");
+                };
+                let init = force_handshake_init(&mut a);
+                last = create_handshake_response(&mut b, &init);
+                assert_eq!(
+                    b.sending_session_index(),
+                    sending,
+                    "{earlier} earlier initiations, {answered} answered"
+                );
+                assert!(b.is_live(&ticket));
+                send_data(&mut b, &mut a);
+                send_data(&mut a, &mut b);
+            }
+            complete_handshake(&mut a, &mut b, &last);
+        }
     }
 
     #[test]
@@ -2058,6 +2298,8 @@ mod tests {
             rekeys += 1;
             assert!(rekeys <= N_SESSIONS, "the slot was never reused");
         }
+        // The responder sends on the newest session once it is confirmed.
+        send_data(&mut my_tun, &mut their_tun);
         let mut theirs = in_place_buffer(&sent);
         let TunnResult::WriteToNetwork(datagram) =
             their_tun.encapsulate_in_place(&mut theirs, sent.len())

@@ -217,7 +217,14 @@ a `route` fingerprint, and the source port or Echo identifier becomes a token fr
 `MasqueradeConfig::ports`, unique per destination and source. `reverse` restores the LAN
 host's address and port or identifier, after asking the closure again: a reply whose flow
 now gets `None` or another `route` is dropped and the flow removed (`route_changed`: the
-route fingerprint must stay current). With
+route fingerprint must stay current). `reverse` also restores an `ICMPv6` error (Destination
+Unreachable, Packet Too Big, Time Exceeded, Parameter Problem) that quotes a forward packet
+of a recorded flow and is addressed to that packet's source: the LAN host becomes its
+destination, and the quoted packet gets back its original source address, port or identifier
+and checksum, so a refused UDP datagram fails at once and path MTU discovery works. The
+error's own checksum and the flow's route are checked as for a reply; the error does not
+refresh the flow, and a truncated quote is enough when it reaches the ports or the Echo
+identifier. With
 `MasqueradeConfig::recheck_route_on_forward` (default `false`), forward asks the closure for
 every packet of a recorded flow too and drops it the same way (`ROUTE_CHANGED`). The transport checksum is recomputed
 over the IPv6 pseudo-header. TCP and ICMPv6 accept valid zero fields and preserve
@@ -239,7 +246,7 @@ meets a full table (or a full quota) scans it only when a flow may have expired 
 once per packet. A TCP flow that saw a FIN or RST in either direction, on a packet that passed
 the checksum verification, idles out after 30 s (or `tcp_timeout` if shorter) instead of
 `tcp_timeout`, until a SYN from the LAN host reuses it; the 30 s are not configurable. IPv4, extension headers, fragments, other
-protocols and replies of unknown flows pass unchanged. A local side that answers pings
+protocols, and replies and errors of unknown flows pass unchanged. A local side that answers pings
 itself can recognize a forwarded `ICMPv6` Echo request with the read-only
 `nsplane_packet::icmp::is_echo_request` and turn it into its reply with
 `nsplane_packet::icmp::echo_reply_in_place`, and `reverse` takes it back to the LAN host

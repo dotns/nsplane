@@ -10,7 +10,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Fate, Net, Sent, default_config};
+use common::{Fate, InFlight, Net, Sent, default_config, ip4, udp4};
 use nsplane_core::{ConfigChange, CoreConfig, Event, ExpiryCause, PeerId, reasons};
 
 const REKEY_AFTER_TIME: Duration = Duration::from_secs(120);
@@ -107,6 +107,70 @@ fn handshake_no_resp_rekey_timeout() {
     assert_eq!(inits(&net.take_transmits(0)), 0);
     net.run_for(Duration::from_secs(1));
     assert_eq!(inits(&net.take_transmits(0)), 1);
+}
+
+/// Two cores whose initiations crossed: each sent one that got lost, then one that the other
+/// answered, and got a local packet after that. Returns the local packets and the responses
+/// in flight.
+fn crossed_initiations(net: &mut Net) -> ([Vec<u8>; 2], Vec<InFlight>) {
+    let now = net.now;
+    let mut flight = Vec::new();
+    for _ in 0..2 {
+        for (i, j) in [(0, 1), (1, 0)] {
+            let peer = net.peer_id(i, j);
+            net.cores[i].force_handshake(peer, None, now);
+        }
+        // The first two are lost here.
+        flight = net.drain();
+        assert_eq!(flight.len(), 2);
+    }
+    for init in flight {
+        net.receive(1 - init.from, init.arrival, init.data);
+    }
+    let responses = net.drain();
+    let packets = [(0, 1), (1, 0)].map(|(i, j)| {
+        let packet = udp4(ip4(i), ip4(j), b"after the answer");
+        net.send_local(i, &packet);
+        packet
+    });
+    assert!(net.drain().is_empty(), "a third initiation");
+    net.clear_logs();
+    (packets, responses)
+}
+
+/// Local packets that follow the answer to a crossing initiation wait for the response to
+/// this side's own one, and do not replace it.
+#[test]
+fn crossed_initiations_connect_without_a_third_one() {
+    let mut net = Net::new(2);
+    let (packets, responses) = crossed_initiations(&mut net);
+    assert_eq!(responses.len(), 2);
+    for response in responses {
+        net.receive(1 - response.from, response.arrival, response.data);
+    }
+    net.pump();
+    net.run_for(REKEY_TIMEOUT + Duration::from_secs(1));
+    for i in 0..2 {
+        assert_eq!(inits(&net.take_transmits(i)), 0);
+        assert_eq!(net.take_delivered(i).last().unwrap().1, packets[1 - i]);
+    }
+}
+
+/// A pair that lost both responses connects by the retry timer, without another packet.
+#[test]
+fn crossed_initiations_with_lost_responses_are_retried() {
+    let mut net = Net::new(2);
+    let (packets, _) = crossed_initiations(&mut net);
+    net.run_for(REKEY_TIMEOUT.saturating_sub(TICK));
+    for i in 0..2 {
+        assert_eq!(inits(&net.take_transmits(i)), 0);
+    }
+    net.run_for(Duration::from_secs(1));
+    let retries: usize = (0..2).map(|i| inits(&net.take_transmits(i))).sum();
+    assert!((1..=2).contains(&retries), "{retries} initiations");
+    for i in 0..2 {
+        assert_eq!(net.take_delivered(i).last().unwrap().1, packets[1 - i]);
+    }
 }
 
 /// The packets queued behind a handshake that gives up are reported as drops, after the

@@ -68,6 +68,7 @@ pub(super) fn handshake_jitter() -> Duration {
 
 #[derive(Debug)]
 #[allow(
+    clippy::struct_excessive_bools,
     clippy::struct_field_names,
     reason = "mirrors the timer state of the WireGuard whitepaper"
 )]
@@ -92,6 +93,9 @@ pub(super) struct Timers {
     handshake_jitter: Duration,
     /// When the handshake initiation in flight was sent
     pub(super) handshake_init_sent: Duration,
+    /// We sent an initiation, and no handshake of either side completed since. Stays set when
+    /// an initiation of the peer is answered: our own may still get its response.
+    pub(super) handshake_attempt_open: bool,
     /// Should this timer call reset rr function (if not a shared rr instance)
     pub(super) should_reset_rr: bool,
     /// Number of completed handshakes so far; never reset.
@@ -117,6 +121,7 @@ impl Timers {
             persistent_keepalive_pending: persistent_keepalive > 0,
             handshake_jitter: Duration::ZERO,
             handshake_init_sent: Duration::ZERO,
+            handshake_attempt_open: false,
             should_reset_rr: reset_rr,
             handshakes: 0,
             unconfirmed_session: None,
@@ -147,6 +152,7 @@ impl Timers {
         }
         self.keepalive_due_from = None;
         self.handshake_due_from = None;
+        self.handshake_attempt_open = false;
     }
 }
 
@@ -201,6 +207,7 @@ impl Tunn {
             self.timers[TimeCurrent];
         self.timers.is_initiator = is_initiator;
         if is_initiator {
+            self.timers.handshake_attempt_open = false;
             self.timers.handshakes += 1;
         } else {
             self.timers.unconfirmed_session = Some(session_idx);
@@ -212,8 +219,15 @@ impl Tunn {
     pub(super) fn timer_tick_session_confirmed(&mut self, session_idx: usize) {
         if self.timers.unconfirmed_session == Some(session_idx) {
             self.timers.unconfirmed_session = None;
+            self.timers.handshake_attempt_open = false;
             self.timers.handshakes += 1;
         }
+    }
+
+    /// Whether an initiation of ours waits for its response, also after we answered one of the
+    /// peer's.
+    pub(super) const fn awaits_response(&self) -> bool {
+        self.handshake.is_init_sent() || self.timers.handshake_attempt_open
     }
 
     // We don't really clear the timers, but we set them to the current time to
@@ -272,7 +286,7 @@ impl Tunn {
         // implementation, whose retry timer runs on past this limit: the sessions are gone
         // by then (REJECT_AFTER_TIME each), and the attempt ends below if it gets no
         // response.
-        if !self.handshake.is_init_sent()
+        if !self.awaits_response()
             && now.saturating_sub(self.timers[TimeSessionEstablished]) >= REJECT_AFTER_TIME * 3
         {
             tracing::debug!("CONNECTION_EXPIRED(REJECT_AFTER_TIME * 3)");
@@ -284,7 +298,7 @@ impl Tunn {
         // the retries give up and cease, and clear all existing packets queued
         // up to be sent. If a packet is explicitly queued up to be sent, then
         // this timer is reset.
-        if self.handshake.is_init_sent()
+        if self.awaits_response()
             && now.saturating_sub(self.timers[TimeLastHandshakeStarted]) >= REKEY_ATTEMPT_TIME
         {
             tracing::debug!("CONNECTION_EXPIRED(REKEY_ATTEMPT_TIME)");
@@ -296,7 +310,7 @@ impl Tunn {
 
     /// Whether a handshake initiation is due.
     fn handshake_due(&mut self, now: Duration) -> bool {
-        if self.handshake.is_init_sent() {
+        if self.awaits_response() {
             // A handshake initiation is retried after REKEY_TIMEOUT (5 seconds) plus jitter,
             // if a response has not been received, where jitter is some random
             // value between 0 and 333 ms.
@@ -434,7 +448,7 @@ impl Tunn {
         }
 
         // Keepalives only make sense outside of a handshake in progress.
-        if !self.handshake.is_init_sent() && self.keepalive_due(now) {
+        if !self.awaits_response() && self.keepalive_due(now) {
             return self.encapsulate(&[], dst);
         }
 

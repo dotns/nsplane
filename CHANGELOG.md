@@ -5,6 +5,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-28
+
+A quiet netstack TCP connection now stays open while its peer answers, two peers whose
+handshakes cross no longer keep replacing each other's initiations without getting a
+session, `Masquerade` restores ICMPv6 errors, and `nsplane-tun` compiles for Windows again.
+
+**Behavior change for users of nsplane-netstack.** Up to 0.25.1 every TCP connection without
+application bytes was reset after 5 minutes, also when its peer was alive. By default now:
+
+- a quiet connection sends one keep-alive probe a minute, which a live peer answers with an
+  ACK, and it stays open for as long as the peer answers;
+- it is reset once the peer sent nothing for 5 minutes; reads then fail with `TimedOut`.
+
+| `NetStackConfig` field | Default | Meaning |
+|---|---|---|
+| `tcp_peer_timeout` | `Some(5 min)` | reset when the peer sends nothing for that long; `None` sends no probes and never resets for this reason |
+| `tcp_idle_timeout` | `None` | the former rule: reset without application bytes for that long, whether or not the peer answers |
+| `tcp_connect_timeout` | 20 s | how long `connect_tcp` waits for the handshake, a constant before |
+
+To keep the former limit:
+
+```rust
+config.tcp_idle_timeout = Some(Duration::from_secs(300));
+```
+
+### Added
+
+- nsplane-nat: `Masquerade::reverse` restores the `ICMPv6` errors about a rewritten flow
+  (Destination Unreachable, Packet Too Big, Time Exceeded, Parameter Problem): the LAN host
+  becomes the destination, and the quoted packet gets back its source address, port or Echo
+  identifier and checksum. They passed unchanged to the rewritten source before, so a refused
+  UDP datagram timed out and path MTU discovery did not work. The route and the error's
+  checksum are checked as for a reply (`route_changed`, `bad_checksum`), restored errors count
+  in `MasqueradeStats::reversed`, and an error does not refresh its flow.
+- nsplane-netstack: `NetStackConfig::tcp_peer_timeout` (default 5 minutes, `None` turns it
+  off) resets a TCP connection whose peer sends nothing for that long. The stack sends
+  keep-alive probes on a quiet connection, so a live peer keeps it open.
+- nsplane-netstack: `NetStackConfig::tcp_idle_timeout` (default `None`) resets a TCP
+  connection without application bytes for that long, whether or not its peer answers.
+- nsplane-netstack: `NetStackConfig::tcp_connect_timeout` (default 20 s, the former
+  constant) bounds the handshake of `connect_tcp`.
+
+### Changed
+
+- nsplane-netstack: a TCP connection without application bytes is no longer reset after 5
+  minutes while its peer answers. This includes a peer that keeps its window closed. The
+  stack now sends one keep-alive probe a minute on a quiet connection. Quiet connections of
+  live peers are therefore not bounded in time by default: a gateway that relied on the
+  former limit sets `tcp_idle_timeout = Some(Duration::from_secs(300))`.
+- nsplane-netstack: the 5 minute limit of a dropped connection whose peer does not finish
+  the close counts from the drop, so dropping a connection after a long quiet time sends a
+  FIN and not an RST.
+
+### Fixed
+
+- nsplane-noise: two peers whose handshake initiations cross no longer replace their own
+  open initiation when a local packet follows the answer to the other's. Each refused the
+  response to the replaced one, and a pair could repeat that without ever getting a session,
+  at up to 75 initiations a second. The packet now waits for the response. An initiation
+  whose response is lost after a crossing is retried by the timer (5 s plus jitter), and the
+  attempt ends after `REKEY_ATTEMPT_TIME` (90 s) like any other.
+- nsplane-noise: a responder no longer sends on a session before the initiator confirmed it.
+  One answered initiation in eight put its session in the place of the current one: a new
+  tunnel sent on it at once, and a responder whose responses were lost eight times in a row
+  replaced a working session with one the peer did not have. The current session now stays
+  until the initiator's first transport message on the new one.
+- nsplane-netstack: a TCP sender no longer crawls for seconds after the path MTU dropped in
+  mid-flow. The data in flight is resent at once in segments of the new size, and a loss
+  among them was repaired one segment for each probe timeout. Towards a peer that offers
+  SACK such a loss now starts selective recovery after one smoothed RTT; without SACK it is
+  still repaired by probes (smoltcp fork tag `v0.14.0-nsplane.17`).
+- nsplane-tun: the crate compiles for Windows with `wintun-bindings` 0.7.41, which 0.25.0 and
+  0.25.1 lock and do not compile with. That release moved to `windows-sys` 0.101, whose
+  `NET_LUID_LH` is another type than that of 0.61; `nsplane-tun` now uses 0.101 too and
+  requires `wintun-bindings` 0.7.41.
+
 ## [0.25.1] - 2026-12-19
 
 Key material that 0.25.0 stopped wiping is wiped again, and the handshake hashes wipe more

@@ -1129,3 +1129,49 @@ HMAC-BLAKE2s is computed in the crate with wiped key pads.
   an upgrade, and assert `ZeroizeOnDrop` at compile time where a type offers it.
 - `hmac::SimpleHmac` keeps the padded key and has no wiping of its own; its `zeroize`
   feature only reaches the digest.
+
+## 2026-12-27 [progress]
+
+`20261227-1931-crossing-initiations`: a handshake attempt stays open when the peer's crossing
+initiation is answered, until either handshake completes. Local packets no longer replace
+the open initiation, and the retry timer and `REKEY_ATTEMPT_TIME` cover it.
+
+## 2026-12-27 [progress]
+
+`20261227-1938-tcp-peer-timeout`: a quiet netstack TCP connection stays open while its peer answers.
+`NetStackConfig::tcp_peer_timeout` (default 5 minutes, with keep-alive probes) ends the ones
+whose peer is gone, `tcp_idle_timeout` (default off) is the former limit on application
+bytes, and `tcp_connect_timeout` replaces the 20 s constant.
+
+## 2026-12-27 [pitfall]
+
+- smoltcp's socket timeout fires on a quiet socket even without unacknowledged data, so it
+  needs keep-alive. It closes the socket like a normal end, so the bridge has to tell it
+  from the peer's FIN or the reader gets `Ok(0)` for a lost peer.
+- `set_keep_alive` on an idle established socket probes at once; set it when the socket is
+  created.
+
+## 2026-12-27 [progress]
+
+`20261227-2018-answered-session-slot`: the session of an answered initiation skips the ring slot of the
+current session, so it neither sends before its confirmation nor replaces a working session.
+
+## 2026-12-27 [progress]
+
+`20261227-1900-mtu-step-recovery`: smoltcp fork tag `v0.14.0-nsplane.17`. Losses among the data
+resent for a new path MTU start selective recovery instead of one probe for each hole.
+
+## 2026-12-28 [release]
+
+Released 0.26.0: quiet netstack TCP connections stay open while their peer answers
+(`tcp_peer_timeout`, `tcp_idle_timeout`, `tcp_connect_timeout`), crossing handshakes and
+answered sessions in nsplane-noise, ICMPv6 errors in `Masquerade`, smoltcp fork tag
+`v0.14.0-nsplane.17`, and `nsplane-tun` on `windows-sys` 0.101.
+
+## 2026-12-28 [pitfall]
+
+- `just check` does not compile for Windows. 0.25.0 and 0.25.1 were released with a
+  `nsplane-tun` that does not build there; run `just cross` and `just test-windows` after
+  every dependency update and before every release.
+- A test that asserts silence on a revoked TCP tuple must allow the stateless RST: the peer
+  is not told of a revoke, and its next segment gets one.

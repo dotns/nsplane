@@ -91,8 +91,8 @@ nsplane 通过 git 引用。固定 tag 或 commit 以保证构建可复现：
 
 ```toml
 [dependencies]
-nsplane = { git = "https://github.com/dotns/nsplane", tag = "v0.25.1" }
-nsplane-tun = { git = "https://github.com/dotns/nsplane", tag = "v0.25.1" }
+nsplane = { git = "https://github.com/dotns/nsplane", tag = "v0.26.0" }
+nsplane-tun = { git = "https://github.com/dotns/nsplane", tag = "v0.26.0" }
 # 按需添加：
 # nsplane-netstack, nsplane-uapi, nsplane-acl, nsplane-nat, nsplane-wss, nsplane-core,
 # nsplane-ether, nsplane-dns
@@ -533,6 +533,11 @@ async fn clients(stack: &NetStackHandle) -> anyhow::Result<()> {
 另外：`connect_tcp_from` / `connect_udp_from` 指定本地地址；`TcpConnection::abort` 发送 RST 并立即
 释放 socket，`terminated()` 等待该释放完成；`UdpFlow::reply_handle()` 返回可克隆的 `UdpReply` 发送端；
 `NetStackHandle::stats()` 返回丢包计数；`NetStackConfig::reassembly` 开启 IP 分片重组。
+
+只要对端仍应答协议栈的 keep-alive 探测，静默的 TCP 连接就保持打开；对端超过
+`NetStackConfig::tcp_peer_timeout`（默认 5 分钟）没有发来任何报文时，连接被重置。需要限制存活对端的
+静默连接的网关可设置 `NetStackConfig::tcp_idle_timeout`，它只统计应用数据。
+`NetStackConfig::tcp_connect_timeout`（默认 20 秒）限制 `connect_tcp` 的握手时间。
 
 ### 撤销单个 flow
 

@@ -7,6 +7,7 @@ const MAX_LISTENERS_TOTAL: usize = 32;
 const POOL: Pool = Pool {
     window_max: None,
     send_pacing: false,
+    peer_timeout: None,
     limit: MAX_LISTENERS_TOTAL,
     rx_buffer: 4096,
     tx_buffer: 4096,
@@ -439,37 +440,44 @@ fn tcp_idle_timeout_reaps_idle_connections_but_preserves_active_ones() {
     let opened_at = SmolInstant::from_secs(1_000);
     let before_deadline = SmolInstant::from_secs(1_299);
     let deadline = SmolInstant::from_secs(1_300);
+    let limit = Some(SmolDuration::from_secs(300));
 
     assert!(!tcp_idle_timeout_expired(
         tcp::State::Established,
         opened_at,
+        limit,
         before_deadline
     ));
     assert!(tcp_idle_timeout_expired(
         tcp::State::Established,
         opened_at,
+        limit,
         deadline
     ));
     assert!(
-        !tcp_idle_timeout_expired(tcp::State::Established, before_deadline, deadline),
+        !tcp_idle_timeout_expired(tcp::State::Established, before_deadline, limit, deadline),
         "application activity must extend the socket lifetime"
     );
     assert!(
-        tcp_idle_timeout_expired(tcp::State::CloseWait, opened_at, deadline),
+        tcp_idle_timeout_expired(tcp::State::CloseWait, opened_at, limit, deadline),
         "a peer that half-closed must not bypass the idle lifetime"
     );
     assert!(
-        tcp_idle_timeout_expired(tcp::State::FinWait2, opened_at, deadline),
+        tcp_idle_timeout_expired(tcp::State::FinWait2, opened_at, limit, deadline),
         "a locally half-closed connection must not bypass the idle lifetime"
     );
     assert!(
-        !tcp_idle_timeout_expired(tcp::State::TimeWait, opened_at, deadline),
+        !tcp_idle_timeout_expired(tcp::State::TimeWait, opened_at, limit, deadline),
         "smoltcp owns the terminal TIME-WAIT timer"
+    );
+    assert!(
+        !tcp_idle_timeout_expired(tcp::State::Established, opened_at, None, deadline),
+        "without a limit silence ends nothing"
     );
 }
 
 #[test]
-fn listener_socket_keeps_tcp_keep_alive_disabled() {
+fn listener_socket_probes_only_with_a_peer_timeout() {
     let mut listeners = Listeners::new();
     let mut sockets = TcpSockets::new(None, &Arc::default());
     let port: u16 = 5201;
@@ -478,6 +486,17 @@ fn listener_socket_keeps_tcp_keep_alive_disabled() {
     let handle = pool(&listeners, port)[0];
 
     assert_eq!(sockets.get::<tcp::Socket<'_>>(handle).keep_alive(), None);
+
+    let probing = Pool {
+        peer_timeout: Some(SmolDuration::from_secs(300)),
+        ..POOL
+    };
+    ensure_tcp_listeners(port + 1, 1, &mut listeners, &mut sockets, probing);
+    let handle = pool(&listeners, port + 1)[0];
+    assert_eq!(
+        sockets.get::<tcp::Socket<'_>>(handle).keep_alive(),
+        Some(SmolDuration::from_secs(60))
+    );
 }
 
 #[test]
@@ -494,7 +513,7 @@ fn tcp_sockets_run_cubic_congestion_control() {
         tcp::CongestionControl::Cubic
     );
     assert_eq!(
-        new_tcp_socket(4096, 4096, POOL.rto, None, false).congestion_control(),
+        new_tcp_socket(4096, 4096, POOL.rto, None, false, None).congestion_control(),
         tcp::CongestionControl::Cubic
     );
 }

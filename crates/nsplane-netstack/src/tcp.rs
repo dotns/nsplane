@@ -231,7 +231,7 @@ pub(crate) fn revoked() -> io::Error {
 /// (and every byte before it was read); writes keep working after that, so a peer that
 /// half-closed still gets its response. A stream the peer reset ends with
 /// [`io::ErrorKind::ConnectionReset`] after the bytes received before the reset, and one
-/// the idle timeout reset with [`io::ErrorKind::TimedOut`], never with `Ok(0)`. Shutting the write half down
+/// a timeout of the stack reset with [`io::ErrorKind::TimedOut`], never with `Ok(0)`. Shutting the write half down
 /// ([`AsyncWrite::poll_shutdown`], `AsyncWriteExt::shutdown`) sends a FIN once the
 /// buffered bytes are handed to the stack, while reads keep working. Writes fail with
 /// [`io::ErrorKind::BrokenPipe`] after a shutdown, after the connection was reset or
@@ -240,10 +240,21 @@ pub(crate) fn revoked() -> io::Error {
 /// Dropping the connection closes it gracefully (FIN after the buffered bytes) and
 /// discards bytes that arrive afterwards; the socket and its tuple stay with the stack
 /// until the close completes. [`abort`](Self::abort) resets the connection instead and
-/// releases it after its RST can be dispatched. A connection without traffic in either
-/// direction for 5 minutes is reset the same way: the peer gets an RST.
+/// releases it after its RST can be dispatched.
 /// [`control`](Self::control) revokes it without sending anything; every operation then
 /// fails with [`io::ErrorKind::ConnectionAborted`].
+///
+/// Silence alone does not end a connection. The stack resets it, with an RST to the peer:
+///
+/// - when the peer sent no segment for
+///   [`NetStackConfig::tcp_peer_timeout`](crate::NetStackConfig::tcp_peer_timeout) (5 minutes
+///   by default). Any segment counts, and the stack probes a quiet connection, so a live peer
+///   keeps it open without application bytes;
+/// - when no application bytes moved in either direction for
+///   [`NetStackConfig::tcp_idle_timeout`](crate::NetStackConfig::tcp_idle_timeout), if set (it
+///   is not by default). ACKs and probes do not count;
+/// - when it was dropped and no bytes moved for 5 minutes, or for `tcp_idle_timeout` if that
+///   is shorter, for example because the peer never closes its side.
 pub struct TcpConnection {
     shared: Arc<Mutex<Shared>>,
     progress: Arc<Progress>,
@@ -315,7 +326,7 @@ impl TcpConnection {
     /// until [`NetStackSource::tcp_egress_drained`](crate::NetStackSource::tcp_egress_drained)
     /// is true and finish forwarding packets already taken from the source. The
     /// socket is released once it is closed (or in TIME-WAIT) and every received byte was
-    /// read, or after the idle timeout, or when the stack stops.
+    /// read, or after a timeout of the stack, or when the stack stops.
     pub async fn terminated(&self) {
         let mut terminal = self.terminal.clone();
         // An error means the driver is gone, which releases every connection.
@@ -327,7 +338,7 @@ impl TcpConnection {
     /// The stack sends an RST to the peer instead of the FIN a drop sends, discards the
     /// bytes not read or not taken yet, and releases the socket once the RST can be
     /// dispatched. Egress backpressure can delay release across driver turns; it does not
-    /// wait for the peer, TIME-WAIT or the idle timeout. After release
+    /// wait for the peer, TIME-WAIT or a timeout. After release
     /// [`NetStackHandle::owns`](crate::NetStackHandle::owns) no
     /// longer reports the connection's tuple, its local port can be connected from again,
     /// and the release [`terminated`](Self::terminated) waits for has happened. A

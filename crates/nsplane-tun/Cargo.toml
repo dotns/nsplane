@@ -15,8 +15,8 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-nsplane = { path = "../nsplane", version = "0.25.1" }
-nsplane-packet = { path = "../nsplane-packet", version = "0.25.1" }
+nsplane = { path = "../nsplane", version = "0.26.0" }
+nsplane-packet = { path = "../nsplane-packet", version = "0.26.0" }
 tokio = { version = "1.54.0", features = ["net", "rt", "sync", "time"] }
 tracing = "0.1.40"
 
@@ -26,18 +26,18 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 # JUSTIFICATION: Wintun is the only userspace TUN driver on Windows; the bindings load the
 # signed wintun.dll at runtime (docs/decisions/2026-10-01-wintun.md).
-wintun-bindings = "0.7.40"
+wintun-bindings = "0.7.41"
 # JUSTIFICATION: hashes wintun.dll against the caller's pin before it is loaded.
 sha2 = "0.11.3"
 # JUSTIFICATION: ConvertInterfaceAliasToLuid for the exclusive adapter-name check,
 # Get/SetIpInterfaceEntry for the MTU and GetSystemDirectoryW for the absolute path of an
 # unpinned wintun.dll; the same version wintun-bindings already pulls in.
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_SystemInformation"] }
 
 [dev-dependencies]
 criterion = { version = "0.8.2", features = ["html_reports"] }
 futures-core = "0.3.32"
-nsplane-netstack = { path = "../nsplane-netstack", version = "0.25.1" }
+nsplane-netstack = { path = "../nsplane-netstack", version = "0.26.0" }
 sha2 = "0.11.3"
 tokio = { version = "1.54.0", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 

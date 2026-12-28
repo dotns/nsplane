@@ -16,7 +16,7 @@ use crate::ownership::Registration;
 use crate::tcp::{Dirty, Mark, Progress, Shared, WriteHalf, lock};
 
 use super::tuning::{StackBudget, consume_sample};
-use super::{Driver, FULL_PASS_INTERVAL, TCP_IDLE_TIMEOUT};
+use super::{Driver, FULL_PASS_INTERVAL, LINGER_TIMEOUT};
 
 /// Driver-side state of one connection handed to the application.
 pub(super) struct Conn {
@@ -31,6 +31,11 @@ pub(super) struct Conn {
     pub(super) low_recv_usage: Option<(SmolInstant, usize)>,
     /// `close()` was called on the socket.
     pub(super) local_closed: bool,
+    /// The peer's FIN arrived.
+    pub(super) peer_closed: bool,
+    /// The application dropped the connection.
+    pub(super) dropped: bool,
+    /// When application bytes last moved, or the application dropped the connection.
     pub(super) last_activity_at: SmolInstant,
     pub(super) flow: Arc<FlowState>,
     /// The connection's request for a bridge pass, shared with the application's side.
@@ -80,7 +85,8 @@ impl Conn {
     }
 
     /// Moves bytes between the socket and the application and applies half closes,
-    /// filling the socket's send buffer up to `limit` bytes.
+    /// filling the socket's send buffer up to `limit` bytes. `idle_timeout` is
+    /// [`NetStackConfig::tcp_idle_timeout`](crate::NetStackConfig::tcp_idle_timeout).
     ///
     /// Without a send budget the outcome is a fixed point: a second call changes nothing
     /// until the application signals the connection, smoltcp wakes one of the wakers
@@ -91,6 +97,7 @@ impl Conn {
         socket: &mut tcp::Socket<'_>,
         now: SmolInstant,
         limit: usize,
+        idle_timeout: Option<SmolDuration>,
         tuning: Option<&mut StackBudget>,
     ) -> Bridged {
         // Before anything is read, so that no change falls between the reads and the
@@ -110,6 +117,22 @@ impl Conn {
         }
         if socket.reset_received() && shared.error.is_none() {
             shared.error = Some(io::ErrorKind::ConnectionReset);
+        }
+        self.peer_closed |= matches!(
+            socket.state(),
+            tcp::State::CloseWait
+                | tcp::State::LastAck
+                | tcp::State::Closing
+                | tcp::State::TimeWait
+        );
+        // Neither the peer's FIN nor its reset closed the socket: its timeout did.
+        if socket.state() == tcp::State::Closed && !self.peer_closed && shared.error.is_none() {
+            tracing::debug!(target: "netstack", "TCP peer stopped answering; reset");
+            shared.error = Some(io::ErrorKind::TimedOut);
+        }
+        if shared.app_dropped && !self.dropped {
+            self.dropped = true;
+            self.last_activity_at = now;
         }
         preserve_terminal_receive(socket, &mut shared, &mut self.last_activity_at, now);
 
@@ -170,7 +193,13 @@ impl Conn {
             shared.wake_writer();
         }
 
-        if tcp_idle_timeout_expired(socket.state(), self.last_activity_at, now) {
+        // A live peer that never closes its side must not hold a dropped connection.
+        let idle_timeout = if self.dropped {
+            Some(idle_timeout.map_or(LINGER_TIMEOUT, |idle| idle.min(LINGER_TIMEOUT)))
+        } else {
+            idle_timeout
+        };
+        if tcp_idle_timeout_expired(socket.state(), self.last_activity_at, idle_timeout, now) {
             tracing::debug!(target: "netstack", "TCP connection exceeded idle timeout; aborting");
             // Released like an application abort: once the RST left. The unread bytes are
             // discarded, so the reader gets an error rather than a shortened stream.
@@ -391,10 +420,11 @@ impl Driver {
                 .count();
             (budget / senders.max(1)).max(usize::from(self.settings.mtu) - 40)
         });
+        let idle_timeout = idle_timeout(self.settings.tcp_idle_timeout);
         let tuning = &mut self.sockets.budget;
         let sockets = &mut self.sockets.set;
         let mut bridge = |handle: SocketHandle, conn: &mut Conn, socket: &mut tcp::Socket<'_>| {
-            let bridged = conn.bridge(socket, now, limit, tuning.as_mut());
+            let bridged = conn.bridge(socket, now, limit, idle_timeout, tuning.as_mut());
             sent |= bridged.sent;
             if bridged.terminal {
                 released.push(handle);
@@ -498,10 +528,11 @@ impl Driver {
 pub(super) fn tcp_idle_timeout_expired(
     state: tcp::State,
     last_activity_at: SmolInstant,
+    idle_timeout: Option<SmolDuration>,
     now: SmolInstant,
 ) -> bool {
     !matches!(state, tcp::State::Closed | tcp::State::TimeWait)
-        && now >= last_activity_at + idle_timeout()
+        && idle_timeout.is_some_and(|timeout| now >= last_activity_at + timeout)
 }
 
 #[cfg(not(test))]
@@ -523,21 +554,19 @@ fn full_pass_interval() -> std::time::Duration {
 }
 
 #[cfg(not(test))]
-const fn idle_timeout() -> SmolDuration {
-    TCP_IDLE_TIMEOUT
+const fn idle_timeout(configured: Option<SmolDuration>) -> Option<SmolDuration> {
+    configured
 }
 
 #[cfg(test)]
 thread_local! {
-    /// Replaces [`TCP_IDLE_TIMEOUT`] for the stacks a test drives on its thread.
+    /// Replaces the configured idle timeout for the stacks a test drives on its thread.
     pub(super) static IDLE_TIMEOUT: std::cell::Cell<Option<SmolDuration>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
-fn idle_timeout() -> SmolDuration {
-    IDLE_TIMEOUT
-        .with(std::cell::Cell::get)
-        .unwrap_or(TCP_IDLE_TIMEOUT)
+fn idle_timeout(configured: Option<SmolDuration>) -> Option<SmolDuration> {
+    IDLE_TIMEOUT.with(std::cell::Cell::get).or(configured)
 }
 
 pub(super) fn tcp_terminal_ready(
@@ -547,7 +576,7 @@ pub(super) fn tcp_terminal_ready(
     now: SmolInstant,
 ) -> bool {
     matches!(state, tcp::State::Closed | tcp::State::TimeWait)
-        && (!receive_pending || now >= last_activity_at + TCP_IDLE_TIMEOUT)
+        && (!receive_pending || now >= last_activity_at + LINGER_TIMEOUT)
 }
 
 pub(super) const fn record_receive_activity(

@@ -11,8 +11,8 @@ pub const CAPACITY: &str = "capacity";
 /// [`Masquerade::max_flows_per_source`](crate::Masquerade::max_flows_per_source)
 /// live flows. No flow is evicted.
 pub const SOURCE_QUOTA: &str = "source_quota";
-/// The decision closure no longer answers a reply's flow with the route the
-/// flow was recorded with (or answers `None`); the flow was removed.
+/// The decision closure no longer answers the flow of a reply or `ICMPv6`
+/// error with the route it was recorded with (or answers `None`); the flow was removed.
 ///
 /// With [`MasqueradeConfig::recheck_route_on_forward`](crate::MasqueradeConfig::recheck_route_on_forward),
 /// a forward packet of a recorded flow is checked and dropped the same way.

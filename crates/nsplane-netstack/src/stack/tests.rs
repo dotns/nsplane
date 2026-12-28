@@ -50,6 +50,7 @@ mod labels;
 mod listener_integration;
 mod listener_pool;
 mod ownership;
+mod peer_timeout;
 mod pending;
 mod pmtu;
 mod progress;

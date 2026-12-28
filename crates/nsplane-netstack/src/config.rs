@@ -164,6 +164,48 @@ pub struct NetStackConfig {
     /// Taken in whole milliseconds and clamped to 1 ms..=60 s like
     /// [`tcp_min_rto`](Self::tcp_min_rto). Default 1 s (RFC 6298 2.1, smoltcp's default).
     pub tcp_initial_rto: Duration,
+    /// How long the peer of a TCP connection may send nothing before the connection is
+    /// reset.
+    ///
+    /// Any segment the peer sends within the connection counts, an ACK without data
+    /// included, so a connection may stay without application bytes for good. After a fifth
+    /// of this time without a segment in either direction the stack sends a keep-alive
+    /// probe, and another one after each further fifth; a live peer answers with an ACK.
+    /// Sent data and a closed window need no probe of their own: the peer acknowledges the
+    /// retransmissions and the window probes. A connection whose peer stays silent gets an
+    /// RST, and its reads fail with [`TimedOut`](std::io::ErrorKind::TimedOut).
+    ///
+    /// The probes are traffic: they keep the path below, such as a tunnel session, in use
+    /// while a connection exists. Values below 2 minutes are raised to it, as the probes of
+    /// a closed window back off to one a minute, and values above one year are lowered to
+    /// it.
+    ///
+    /// Default 5 minutes (a probe each minute). `None`: no probes, and a connection whose
+    /// peer is gone stays until the application ends it.
+    pub tcp_peer_timeout: Option<Duration>,
+    /// How long a TCP connection may stay without application bytes moving in either
+    /// direction before it is reset, whether or not its peer answers.
+    ///
+    /// Only bytes that move between the stack's socket and the connection count: ACKs,
+    /// keep-alive probes of either side and window probes do not, and neither does a write
+    /// that waits because the peer's window stays closed. The peer gets an RST and reads
+    /// fail with [`TimedOut`](std::io::ErrorKind::TimedOut), the unread bytes discarded. It
+    /// bounds how long quiet connections of live peers hold a gateway's memory. Values
+    /// above one year are lowered to it.
+    ///
+    /// A connection the application dropped is reset after 5 minutes without such progress
+    /// whatever this is set to, or after this time if it is shorter.
+    ///
+    /// Default `None`: no limit.
+    pub tcp_idle_timeout: Option<Duration>,
+    /// How long [`connect_tcp`](crate::NetStackHandle::connect_tcp) and
+    /// [`connect_tcp_from`](crate::NetStackHandle::connect_tcp_from) wait for the handshake
+    /// before they fail with [`TimedOut`](std::io::ErrorKind::TimedOut).
+    ///
+    /// The SYN is retransmitted after [`tcp_initial_rto`](Self::tcp_initial_rto) and then
+    /// after twice the previous wait each time, so with the defaults it leaves at 0, 1, 3, 7
+    /// and 15 s. Clamped to 1 ms..=1 year. Default 20 s.
+    pub tcp_connect_timeout: Duration,
     /// Most UDP flows tracked at once; datagrams opening a flow beyond it are dropped.
     /// Default 65536.
     pub max_udp_flows: usize,
@@ -484,6 +526,9 @@ impl Default for NetStackConfig {
             tcp_send_budget: None,
             tcp_min_rto: DEFAULT_RTO,
             tcp_initial_rto: DEFAULT_RTO,
+            tcp_peer_timeout: Some(Duration::from_mins(5)),
+            tcp_idle_timeout: None,
+            tcp_connect_timeout: Duration::from_secs(20),
             max_udp_flows: 65_536,
             udp_allow_fragmentation: false,
             reassembly: None,
@@ -515,6 +560,9 @@ pub(crate) struct Settings {
     pub(crate) tcp_send_pacing: bool,
     pub(crate) tcp_send_budget: Option<usize>,
     pub(crate) tcp_rto: TcpRto,
+    pub(crate) tcp_peer_timeout: Option<SmolDuration>,
+    pub(crate) tcp_idle_timeout: Option<SmolDuration>,
+    pub(crate) tcp_connect_timeout: SmolDuration,
     pub(crate) max_udp_flows: usize,
     pub(crate) udp_allow_fragmentation: bool,
     pub(crate) reassembly: Option<ReassemblyConfig>,
@@ -622,8 +670,20 @@ const WINDOW_SEGMENTS: usize = 512;
 const DEFAULT_RTO: Duration = Duration::from_secs(1);
 /// smoltcp's largest RTO in milliseconds, also the upper clamp of the configurable bounds.
 const MAX_RTO_MS: u64 = 60_000;
+/// Shortest [`NetStackConfig::tcp_peer_timeout`]: twice smoltcp's longest interval between
+/// two probes of a closed window.
+const MIN_PEER_TIMEOUT: Duration = Duration::from_mins(2);
+/// Longest TCP timeout, far below the overflow of smoltcp's clock.
+const MAX_TCP_TIMEOUT: Duration = Duration::from_hours(365 * 24);
 /// Longest [`Admission::Decide`] timeout.
 const MAX_PENDING_TIMEOUT: Duration = Duration::from_hours(24);
+
+/// `timeout` on smoltcp's clock, clamped to 1 ms..=[`MAX_TCP_TIMEOUT`].
+fn tcp_timeout(timeout: Duration) -> SmolDuration {
+    timeout
+        .clamp(Duration::from_millis(1), MAX_TCP_TIMEOUT)
+        .into()
+}
 
 impl Settings {
     /// Normalises `config` as documented on [`NetStackConfig`].
@@ -680,6 +740,11 @@ impl Settings {
             tcp_auto_tune,
             tcp_send_budget: config.tcp_send_budget,
             tcp_rto: TcpRto::new(config.tcp_min_rto, config.tcp_initial_rto),
+            tcp_peer_timeout: config
+                .tcp_peer_timeout
+                .map(|timeout| tcp_timeout(timeout.max(MIN_PEER_TIMEOUT))),
+            tcp_idle_timeout: config.tcp_idle_timeout.map(tcp_timeout),
+            tcp_connect_timeout: tcp_timeout(config.tcp_connect_timeout),
             max_udp_flows: config.max_udp_flows.max(1),
             udp_allow_fragmentation: config.udp_allow_fragmentation,
             reassembly: config.reassembly,
@@ -850,6 +915,45 @@ mod tests {
             admission(decide(Duration::MAX), None),
             normalised(MAX_PENDING_TIMEOUT)
         );
+    }
+
+    #[test]
+    fn tcp_timeouts_have_defaults_and_clamp() {
+        let timeouts = |config| {
+            let settings = Settings::new(config);
+            (
+                settings.tcp_peer_timeout,
+                settings.tcp_idle_timeout,
+                settings.tcp_connect_timeout,
+            )
+        };
+        assert_eq!(
+            timeouts(NetStackConfig::default()),
+            (
+                Some(SmolDuration::from_secs(300)),
+                None,
+                SmolDuration::from_secs(20)
+            )
+        );
+        let all = |timeout| {
+            timeouts(NetStackConfig {
+                tcp_peer_timeout: Some(timeout),
+                tcp_idle_timeout: Some(timeout),
+                tcp_connect_timeout: timeout,
+                ..NetStackConfig::default()
+            })
+        };
+        let millisecond = SmolDuration::from_millis(1);
+        assert_eq!(
+            all(Duration::ZERO),
+            (
+                Some(SmolDuration::from_secs(120)),
+                Some(millisecond),
+                millisecond
+            )
+        );
+        let year = SmolDuration::from_secs(365 * 24 * 3600);
+        assert_eq!(all(Duration::MAX), (Some(year), Some(year), year));
     }
 
     #[test]
