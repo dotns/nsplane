@@ -205,6 +205,14 @@ fn of(packet: &[u8], proto: u8, src: SocketAddr, dst: SocketAddr) -> bool {
     parse(packet).is_some_and(|(p, s, d, _)| (p, s, d) == (proto, src, dst))
 }
 
+/// Whether `packet` is a stateless TCP reset: RST alone and no payload. The reset of an
+/// aborted connection carries an ACK too.
+fn is_stateless_reset(packet: &[u8]) -> bool {
+    const RST: u8 = 0x04;
+    parse(packet).is_some_and(|(proto, _, _, data)| proto == protocol::TCP && data.is_empty())
+        && IpPacket::parse(packet).is_ok_and(|ip| ip.payload().get(13) == Some(&RST))
+}
+
 /// A datagram carrying `seq`.
 fn numbered(seq: u16) -> Vec<u8> {
     let mut datagram = vec![0x33; DATAGRAM];
@@ -312,7 +320,7 @@ async fn revoke_under_full_queues_leaves_the_other_flows_intact() -> TestResult 
     assert_eq!(datagrams, (0..192).map(numbered).collect::<Vec<_>>());
     assert!(timeout(QUIET, kept_udp.recv_from()).await.is_err());
 
-    // The revoked ones fail, and nothing of theirs left the stack after the revoke.
+    // The revoked ones fail.
     let mut buf = [0; 16];
     assert_eq!(
         kind(readers[0].read(&mut buf).await),
@@ -324,8 +332,19 @@ async fn revoke_under_full_queues_leaves_the_other_flows_intact() -> TestResult 
     assert_eq!(kind(blocked), Some(io::ErrorKind::ConnectionAborted));
     let (tcp_local, tcp_peer) = tcp_tuples[0];
     let (udp_local, udp_peer) = udp_tuples[0];
+
+    // The peer's end of the revoked connection is still open: the stack answers its next
+    // segment, a retransmission or a window probe, with a stateless reset. Nothing else of
+    // the revoked ones left the stack after the revoke.
+    let revoked_tcp = |packet: &Vec<u8>| of(packet, protocol::TCP, tcp_local, tcp_peer);
+    timeout(WAIT, async {
+        while !a.sent_since(mark).iter().any(revoked_tcp) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
     assert!(a.sent_since(mark).iter().all(|packet| {
-        !of(packet, protocol::TCP, tcp_local, tcp_peer)
+        (!revoked_tcp(packet) || is_stateless_reset(packet))
             && !of(packet, protocol::UDP, udp_local, udp_peer)
     }));
     assert!(a.node.stack.retired_drops() > 0);
