@@ -1175,3 +1175,10 @@ answered sessions in nsplane-noise, ICMPv6 errors in `Masquerade`, smoltcp fork 
   every dependency update and before every release.
 - A test that asserts silence on a revoked TCP tuple must allow the stateless RST: the peer
   is not told of a revoke, and its next segment gets one.
+
+## 2026-12-28 [pitfall]
+
+`20261228-0142-bulk-send-code-layout`: the function order alone moves `send_stream` by up to 9 %. A
+difference of a few percent between two builds says nothing until it holds over several
+orders (`-C link-arg=-Wl,--shuffle-sections=.text*=<seed>`). The 2 to 5 % between 0.25.1 and
+0.26.0 did not.

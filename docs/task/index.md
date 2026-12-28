@@ -1,6 +1,6 @@
 # nstun - Task List
 
-> Updated: 2026-12-27
+> Updated: 2026-12-28
 
 ## Usage
 
@@ -208,3 +208,4 @@ Each task is a single line linking to its detail file. All detailed information 
 - [x] [**20261227-1931-crossing-initiations Keep the open initiation when handshakes cross**](20261227-1931-crossing-initiations.md) `P1`
 - [x] [**20261227-1938-tcp-peer-timeout Keep idle TCP connections whose peer answers**](20261227-1938-tcp-peer-timeout.md) `P1`
 - [x] [**20261227-2018-answered-session-slot Keep answered sessions out of the sending slot**](20261227-2018-answered-session-slot.md) `P3`
+- [x] [**20261228-0142-bulk-send-code-layout Explain the slower bulk TCP send of 0.26.0**](20261228-0142-bulk-send-code-layout.md) `P3`
