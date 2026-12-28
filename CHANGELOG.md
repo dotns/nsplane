@@ -51,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   among them was repaired one segment for each probe timeout. Towards a peer that offers
   SACK such a loss now starts selective recovery after one smoothed RTT; without SACK it is
   still repaired by probes (smoltcp fork tag `v0.14.0-nsplane.17`).
+- nsplane-tun: the crate compiles for Windows with `wintun-bindings` 0.7.41 again. That
+  release moved to `windows-sys` 0.101, whose `NET_LUID_LH` is another type than that of
+  0.61; `nsplane-tun` now uses 0.101 too and requires `wintun-bindings` 0.7.41.
 
 ## [0.25.1] - 2026-12-19
 

@@ -26,13 +26,13 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 # JUSTIFICATION: Wintun is the only userspace TUN driver on Windows; the bindings load the
 # signed wintun.dll at runtime (docs/decisions/2026-10-01-wintun.md).
-wintun-bindings = "0.7.40"
+wintun-bindings = "0.7.41"
 # JUSTIFICATION: hashes wintun.dll against the caller's pin before it is loaded.
 sha2 = "0.11.3"
 # JUSTIFICATION: ConvertInterfaceAliasToLuid for the exclusive adapter-name check,
 # Get/SetIpInterfaceEntry for the MTU and GetSystemDirectoryW for the absolute path of an
 # unpinned wintun.dll; the same version wintun-bindings already pulls in.
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_SystemInformation"] }
 
 [dev-dependencies]
 criterion = { version = "0.8.2", features = ["html_reports"] }
